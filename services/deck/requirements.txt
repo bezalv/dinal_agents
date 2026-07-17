@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+requests
+python-dotenv
+# пайплайн ДИНАЛа
+python-pptx
+python-docx
+pillow
+openai
+jsonschema

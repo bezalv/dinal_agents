@@ -20,6 +20,7 @@ export type StorageConfig = {
   uploadUrlTtlSeconds: number
   downloadUrlTtlSeconds: number
   publicCacheControl: string
+  forcePathStyle?: boolean
 }
 
 export type CreateUploadUrlInput = {
@@ -67,7 +68,8 @@ export class StorageService {
         endpoint: config.endpoint,
         // DigitalOcean Spaces selects the Space region from the endpoint; AWS SDK signing uses us-east-1.
         region: 'us-east-1',
-        forcePathStyle: false,
+        // MinIO (local) needs path-style; DigitalOcean/Yandex use virtual-hosted (false).
+        forcePathStyle: config.forcePathStyle ?? false,
         credentials: {
           accessKeyId: config.accessKeyId,
           secretAccessKey: config.secretAccessKey,
@@ -179,6 +181,7 @@ export function storageConfigFromEnv(env: AppEnv): StorageConfig | null {
     uploadUrlTtlSeconds: env.SPACES_UPLOAD_URL_TTL_SECONDS,
     downloadUrlTtlSeconds: env.SPACES_DOWNLOAD_URL_TTL_SECONDS,
     publicCacheControl: env.SPACES_PUBLIC_CACHE_CONTROL,
+    forcePathStyle: env.SPACES_FORCE_PATH_STYLE,
   }
 }
 

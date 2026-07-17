@@ -70,6 +70,31 @@ SPACES_PUBLIC_CACHE_CONTROL="public, max-age=31536000, immutable"
 
 Leave these variables blank for projects that do not need uploads yet. If any required Spaces variable is set, all required Spaces variables must be set.
 
+## Local Storage (MinIO)
+
+Local development uses **MinIO** from `docker-compose.yml`, not a "write to disk locally,
+upload to the cloud in production" split. MinIO is S3-compatible, so the backend's
+`StorageService` runs the same AWS S3 SDK code path against MinIO, DigitalOcean Spaces,
+and Yandex Object Storage — one code path, one set of behaviours.
+
+Start it and create the bucket:
+
+```bash
+docker compose up -d minio createbuckets
+```
+
+- MinIO API: `http://localhost:9000`; web console: `http://localhost:9001`
+  (default `minioadmin` / `minioadmin`, overridable via `MINIO_*` in the root `.env`).
+- The `createbuckets` one-shot waits for MinIO and creates the `dinal-agents` bucket.
+- `backend/.env` points storage at MinIO: `SPACES_ENDPOINT=http://localhost:9000`,
+  `SPACES_ACCESS_KEY_ID`/`SPACES_SECRET_ACCESS_KEY=minioadmin`, and crucially
+  **`SPACES_FORCE_PATH_STYLE=true`** — MinIO needs path-style addressing, while
+  DigitalOcean/Yandex use virtual-hosted (`false`). Without this flag presigned PUT
+  fails with `SignatureDoesNotMatch`.
+
+Production keeps the `SPACES_*` names and only swaps the endpoint, bucket, credentials,
+and `SPACES_FORCE_PATH_STYLE=false`.
+
 ## Upload Flow
 
 Default direct-upload flow:
