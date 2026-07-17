@@ -1,0 +1,135 @@
+{
+  "slides": [
+    {
+      "bg": "dark",
+      "anchor": "center",
+      "blocks": [
+        { "type": "eyebrow", "text": "Методология компании", "color": "accent", "gap": 22 },
+        { "type": "heading", "role": "hero", "text": "ТРАКТ", "color": "strong", "gap": 34 },
+        { "type": "text", "role": "lead", "content": "Как в компании создаётся AI-агент", "color": "body", "span": 6 }
+      ]
+    },
+    {
+      "bg": "chalk",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Зачем", "color": "accent", "gap": 26 },
+        { "type": "heading", "role": "display", "text": "Не изобретая порядок заново каждый раз", "color": "strong", "span": 10, "gap": 40 },
+        { "type": "rule", "width": 120, "gap": 34 },
+        { "type": "text", "role": "body", "content": "Повторяемый, предсказуемый путь создания агентов — для любого сотрудника и любой команды.", "color": "body", "span": 6 }
+      ]
+    },
+    {
+      "bg": "light",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Что это", "color": "accent", "gap": 26 },
+        { "type": "heading", "role": "h1", "text": "Единый порядок создания любого AI-агента поверх рабочего процесса", "color": "strong", "span": 9, "gap": 46 },
+        { "type": "text", "role": "body", "content": "От обнаружения проблемы до работающего агента и контроля результата после запуска. Метод не привязан к конкретному инструменту.", "color": "muted", "span": 7 }
+      ]
+    },
+    {
+      "bg": "dark",
+      "anchor": "center",
+      "blocks": [
+        { "type": "image", "source": "demo.jpg", "mode": "cover", "focus": [0.5, 0.4], "bleed": true, "region": "right", "col": 7 },
+        { "type": "eyebrow", "text": "Шаги метода", "color": "accent", "gap": 22 },
+        { "type": "number", "role": "hero", "text": "10", "color": "strong", "gap": 30 },
+        { "type": "text", "role": "lead", "content": "шагов от боли до эффекта", "color": "body", "span": 5 }
+      ]
+    },
+    {
+      "bg": "light",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Шаги 1–5", "color": "accent", "gap": 40 },
+        {
+          "type": "steps",
+          "items": [
+            { "num": "1", "text": "Найти и сформулировать боль" },
+            { "num": "2", "text": "Собрать, как работа идёт сейчас" },
+            { "num": "3", "text": "Описать «как есть» и спроектировать «как должно быть»" },
+            { "num": "4", "text": "Решить, что именно строим" },
+            { "num": "5", "text": "Спроектировать устройство агента" }
+          ]
+        }
+      ]
+    },
+    {
+      "bg": "dark",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Шаги 6–10", "color": "accent", "gap": 40 },
+        {
+          "type": "steps",
+          "items": [
+            { "num": "6", "text": "Написать техническое задание" },
+            { "num": "7", "text": "Разбить на задачи и собрать агента" },
+            { "num": "8", "text": "Проверить качество" },
+            { "num": "9", "text": "Запустить в работу" },
+            { "num": "10", "text": "Сопровождать после запуска" }
+          ]
+        }
+      ]
+    },
+    {
+      "bg": "dark",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Устройство шага", "color": "accent", "gap": 24 },
+        { "type": "heading", "role": "hero", "text": "Проверки бинарны", "color": "strong", "span": 11, "gap": 44 },
+        { "type": "text", "role": "body", "content": "Критерий приёмки отвечает «да / нет». Пока условия контрольной точки не выполнены, на следующий шаг не переходим.", "color": "body", "span": 7 }
+      ]
+    },
+    {
+      "bg": "light",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Контроль", "color": "accent", "gap": 24 },
+        { "type": "heading", "role": "h2", "text": "Между шагами стоят контрольные точки", "color": "strong", "span": 10, "gap": 40 },
+        { "type": "list", "role": "body", "items": [
+          "Не выполнены условия — на следующий шаг не переходим.",
+          "Контрольная точка бинарна: да или нет.",
+          "Проверку нельзя обойти старанием — только выполнением."
+        ], "span": 8 }
+      ]
+    },
+    {
+      "bg": "accent",
+      "anchor": "center",
+      "blocks": [
+        { "type": "eyebrow", "text": "Без чего метод не работает", "color": "accent", "gap": 26 },
+        { "type": "heading", "role": "display", "text": "Без второго слоя агента просто игнорируют", "color": "strong", "span": 10, "gap": 46 },
+        { "type": "text", "role": "body", "content": "Агент закрывает механику процесса; культуру, правила и последствия закрывает руководство.", "color": "body", "span": 7 }
+      ]
+    },
+    {
+      "bg": "chalk",
+      "anchor": "center",
+      "blocks": [
+        { "type": "eyebrow", "text": "Сквозное правило", "color": "accent", "gap": 26 },
+        { "type": "heading", "role": "h1", "text": "Источник правды — прямое свидетельство, а не пересказ", "color": "strong", "span": 9, "gap": 44 },
+        { "type": "text", "role": "body", "content": "Факты берём из самих разговоров, данных и документов, а не из чьего-то изложения «как обычно бывает».", "color": "body", "span": 7 }
+      ]
+    },
+    {
+      "bg": "light",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Сквозное правило", "color": "accent", "gap": 24 },
+        { "type": "heading", "role": "display", "text": "Сначала «как есть», потом «как должно быть»", "color": "strong", "span": 11, "gap": 34 },
+        { "type": "rule", "width": 120, "gap": 34 },
+        { "type": "text", "role": "body", "content": "Сначала честно описываем, как работа идёт сегодня, и только потом проектируем целевой процесс.", "color": "body", "span": 7 }
+      ]
+    },
+    {
+      "bg": "dark",
+      "anchor": "center",
+      "blocks": [
+        { "type": "eyebrow", "text": "Что делать дальше", "color": "accent", "gap": 26 },
+        { "type": "heading", "role": "display", "text": "Возьмите метод и пройдите шаг 1", "color": "strong", "span": 9, "gap": 46 },
+        { "type": "text", "role": "body", "content": "Сформулируйте боль одним предложением, назовите носителя боли и целевую метрику.", "color": "muted", "span": 7 }
+      ]
+    }
+  ]
+}

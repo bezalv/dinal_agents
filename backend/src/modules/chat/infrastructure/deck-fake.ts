@@ -17,9 +17,9 @@ export function createFakeDeckClient(options: FakeDeckOptions = {}): DeckClient 
   return {
     async *generate(input: DeckGenerateInput): AsyncIterable<DeckEvent> {
       yield { type: 'stage', stage: 'extract' }
-      yield { type: 'stage', stage: 'structurize' }
+      yield { type: 'stage', stage: 'compose' }
       if (options.fail) throw new Error('fake deck-service failure')
-      yield { type: 'stage', stage: 'generate' }
+      yield { type: 'stage', stage: 'render' }
       counter += 1
       yield {
         type: 'done',

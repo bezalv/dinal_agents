@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """
-ДИНАЛ deck-service — внутренний генератор презентаций (FastAPI).
+ДИНАЛ deck-service — внутренний генеративный презентатор (FastAPI).
 
-Внутренний сервис: слушает только localhost, наружу не торчит, авторизации
-сотрудников внутри нет — ходит сюда только backend монорепо.
+Внутренний сервис: слушает только localhost, наружу не торчит, авторизации сотрудников
+внутри нет — ходит сюда только backend монорепо.
+
+Пайплайн (CC-04, генеративный движок): extract → clean → compose (LLM) → render (движок).
+Никакого клонирования шаблона: каждый слайд рисуется с нуля из дизайн-кода ДИНАЛа, а
+дизайн-код гарантируют проверки движка, роняющие сборку. Нарушение дизайн-кода на рендере
+(`CompositionError`) — сигнал переразложить: ошибка уходит композитору в контекст ретрая.
 
 POST /generate  (JSON):
     {
@@ -13,13 +18,13 @@ POST /generate  (JSON):
       "mode": "live" | "read",
       "audience": "...", "length": "..."                       # опц., метаданные
     }
-    document/photos качаются по presigned URL в work-dir ПО filename — чтобы
-    матчинг маркеров [фото: имя] по basename работал неизменно.
+    document/photos качаются по presigned URL в work-dir ПО filename — чтобы матчинг
+    image.source по basename работал неизменно.
 
     Ответ — NDJSON-стрим (по строке на этап):
       {"stage": "extract"}
-      {"stage": "structurize"}
-      {"stage": "generate"}
+      {"stage": "compose"}
+      {"stage": "render"}
       {"done": true, "artifact_id": "...", "byte_size": N, "slides": N,
        "usage": {"prompt_tokens": N, "completion_tokens": N, "cost_rub": X},
        "missing_photos": ["..."]}
@@ -54,20 +59,22 @@ from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 _HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(_HERE / "structurizer"))
-sys.path.insert(0, str(_HERE / "src"))
-from extract import extract_text  # noqa: E402
-from clean import clean  # noqa: E402
-from structurize import structurize  # noqa: E402
-import generator  # noqa: E402
+sys.path.insert(0, str(_HERE))
+sys.path.insert(0, str(_HERE / "pipeline"))
+from pipeline.extract import extract_text  # noqa: E402
+from pipeline.clean import clean  # noqa: E402
+from pipeline.compose import compose  # noqa: E402
+from engine.render import render  # noqa: E402
+from engine.brand import CompositionError  # noqa: E402
 
-TEMPLATE = Path(os.environ.get("DINAL_TEMPLATE", _HERE / "assets" / "template.pptx"))
 ARTIFACT_DIR = Path(
     os.environ.get("DECK_ARTIFACT_DIR", Path(tempfile.gettempdir()) / "dinal_deck_artifacts")
 )
 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 ARTIFACT_TTL_SECONDS = int(os.environ.get("DECK_ARTIFACT_TTL_SECONDS", "3600"))
 DOWNLOAD_TIMEOUT = int(os.environ.get("DECK_DOWNLOAD_TIMEOUT", "120"))
+# Внешний retry: провал дизайн-кода на рендере -> переразложить композитором.
+COMPOSE_RENDER_ATTEMPTS = int(os.environ.get("DECK_COMPOSE_ATTEMPTS", "2"))
 PPTX_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 app = FastAPI(title="ДИНАЛ · deck-service")
@@ -102,7 +109,27 @@ def _download(url: str, dest: Path):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "template": TEMPLATE.exists()}
+    return {"ok": True, "engine": True}
+
+
+def _compose_and_render(cleaned, photo_names, mode, out_pptx, work, usage):
+    """Композитор -> движок с внешним ретраем: провал дизайн-кода уходит композитору
+    в контекст (prior_error), он переразлагает; после исчерпания попыток — ошибка наверх."""
+    work = Path(work)
+    prior_error = None
+    last_exc = None
+    for attempt in range(1, COMPOSE_RENDER_ATTEMPTS + 1):
+        spec = compose(cleaned, photos=photo_names, mode=mode,
+                       prior_error=prior_error, usage_out=usage)
+        (work / "spec.json").write_text(
+            json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        try:
+            return render(spec, out_pptx, photos_dir=str(work))
+        except CompositionError as exc:
+            last_exc = exc
+            prior_error = str(exc)
+    raise last_exc
 
 
 @app.post("/generate")
@@ -121,8 +148,11 @@ async def generate(req: Request):
         work = Path(tempfile.mkdtemp(prefix="dinal_"))
         try:
             _sweep_artifacts()
+            photo_names = []
             for photo in photos:
-                _download(photo["url"], work / Path(photo["filename"]).name)
+                name = Path(photo["filename"]).name
+                _download(photo["url"], work / name)
+                photo_names.append(name)
 
             yield json.dumps({"stage": "extract"}) + "\n"
             if document:
@@ -133,16 +163,13 @@ async def generate(req: Request):
                 raw_text = text
             cleaned = clean(raw_text)
 
-            yield json.dumps({"stage": "structurize"}) + "\n"
+            yield json.dumps({"stage": "compose"}) + "\n"
             usage: dict = {}
-            spec = structurize(cleaned, mode=mode, verbose=False, usage_out=usage)
-            spec_path = work / "spec.json"
-            spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            yield json.dumps({"stage": "generate"}) + "\n"
+            yield json.dumps({"stage": "render"}) + "\n"
             artifact_id = uuid.uuid4().hex
             out_pptx = ARTIFACT_DIR / f"{artifact_id}.pptx"
-            result = generator.generate(str(TEMPLATE), str(spec_path), str(out_pptx))
+            result = _compose_and_render(cleaned, photo_names, mode, out_pptx, work, usage)
 
             yield json.dumps(
                 {

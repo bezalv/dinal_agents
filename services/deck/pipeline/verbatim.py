@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""
+Страж дословности — «слова автора не теряются».
+
+CC-04, новый контракт блоков. Раньше (структуризатор) текст автора лежал в плоских
+полях макета — сверка была почти по строке. Теперь он размазан по блокам РАЗНЫХ типов
+(heading, text, number, list, steps, card), и страж обязан обойти дерево слайд→блоки,
+собрать ТОЛЬКО контент-несущие поля, нормализовать и сверить с исходником.
+
+Что НЕ идёт в сверку (это не слова автора, а режиссура/навигация):
+  - `eyebrow.text` — кикеры/метки разделов (композитору разрешено их сочинять);
+  - `steps[].num` — нумерация шагов (служебная);
+  - структурные поля (`type`, `role`, `col`, `span`, `gap`, `color`, `bg`, `anchor`,
+    `mode`, `focus`, `region`, `source`, `height`, `bleed`, `width`).
+
+Сверяем словоформы букв (Unicode-слова длиной ≥2), а НЕ цифры/односимвольные предлоги:
+цифры и нумерация визуальны, их совпадение не гарантируется и не важно для «слов автора».
+"""
+import re
+from collections import Counter
+
+# Тип блока -> как достать из него ДОСЛОВНЫЙ текст автора. Блоки без записи здесь
+# (eyebrow, rule, image) в сверку не вносят ничего.
+_CONTENT_EXTRACTORS = {
+    "heading": lambda b: [b.get("text", "")],
+    "number": lambda b: [b.get("text", "")],
+    "text": lambda b: _as_list(b.get("content", "")),
+    "list": lambda b: list(b.get("items", [])),
+    "steps": lambda b: [it.get("text", "") for it in b.get("items", [])],  # num — служебный
+    "card": lambda b: list(b.get("paras", [])),
+}
+
+
+def _as_list(content):
+    return list(content) if isinstance(content, (list, tuple)) else [content]
+
+
+def _tokens(s):
+    """Слова автора: буквенные токены длиной ≥2, регистр не важен. Цифры/одиночные буквы
+    (нумерация, предлоги «и/в/с») — вне сверки: они визуальны и вездесущи."""
+    return re.findall(r"[^\W\d_]{2,}", (s or "").replace("**", "").lower(), re.UNICODE)
+
+
+def collect_author_text(spec):
+    """Собрать весь контент-несущий текст спеки в одну строку (обход слайд→блоки)."""
+    out = []
+    for slide in spec.get("slides", []):
+        for block in slide.get("blocks", []):
+            extractor = _CONTENT_EXTRACTORS.get(block.get("type"))
+            if extractor:
+                out.extend(x for x in extractor(block) if x)
+    return " ".join(out)
+
+
+def verbatim_diff(author_text, spec):
+    """Вернуть (missing, fabricated).
+
+    missing — Counter слов автора, которых НЕТ в контенте спеки (потеряны/перефразированы).
+    fabricated — set слов, появившихся в контенте спеки, которых у автора не было.
+    Идеал — оба пустые. Метки (eyebrow) и нумерация в fabricated не попадают (не собираются).
+    """
+    author = Counter(_tokens(author_text))
+    composed = Counter(_tokens(collect_author_text(spec)))
+    missing = author - composed
+    fabricated = set(composed) - set(author)
+    return missing, fabricated

@@ -29,7 +29,7 @@ export const AGENTS: readonly Agent[] = [
       'Собирает презентацию .pptx по брендовому шаблону из вашего текста или .docx + фото. Не переписывает и не сокращает текст — только раскладывает по слайдам.',
     kind: 'job',
     availability: 'available',
-    // Job agent: the model + structurizer prompt live in the deck-service, not here.
+    // Job agent: the model + composer prompt live in the deck-service, not here.
     model: 'anthropic/claude-sonnet-4.5',
     systemPrompt:
       'Я собираю презентацию из вашего материала. Пришлите текст в чат или приложите .docx/.txt и фото — я разложу это по фирменным слайдам и верну .pptx. Я не переписываю ваш текст.',

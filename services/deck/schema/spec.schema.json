@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dinal.ru/schema/spec.schema.json",
-  "title": "Динал — спека презентации",
-  "description": "Контракт между структуризатором (Claude API) и генератором (python-pptx). Структуризатор НЕ переписывает и НЕ сокращает текст — только раскладывает по слайдам. Поля зависят от layout. table/chart пока не реализованы (в колоде нарисованные — нативные объекты отдельной задачей).",
+  "title": "ДИНАЛ — спека колоды (генеративный движок, CC-04)",
+  "description": "Контракт между композитором (LLM) и движком (python-pptx). Слайд — список блоков на сетке 12 колонок, НЕ макет-шаблон. Композитор раскладывает ДОСЛОВНЫЙ текст и задаёт визуальную форму (доминанта/воздух/ритм) + цветовую РОЛЬ (не RGB). Дизайн-код гарантирует движок проверками, роняющими сборку, а не эта схема. Зеркало Zod-контракта packages/contracts/src/deck.ts — держать синхронными.",
   "type": "object",
   "required": ["slides"],
   "additionalProperties": false,
@@ -14,234 +14,197 @@
     }
   },
   "$defs": {
-    "notes": {
-      "type": "string",
-      "description": "Полный текст для заметок докладчика (путь А)."
+    "background": { "enum": ["dark", "light", "chalk", "accent"] },
+    "anchor": { "enum": ["top", "center"] },
+    "colorRole": { "enum": ["strong", "body", "muted", "accent", "on-accent"] },
+    "headingRole": { "enum": ["hero", "display", "h1", "h2", "h3"] },
+    "textRole": { "enum": ["lead", "body", "small"] },
+    "numberRole": { "enum": ["hero", "display"] },
+    "listRole": { "enum": ["body", "lead"] },
+    "imageMode": { "enum": ["contain", "cover"] },
+    "imageRegion": { "enum": ["flow", "right", "full"] },
+    "col": { "type": "integer", "minimum": 0, "maximum": 11 },
+    "span": { "type": "integer", "minimum": 1, "maximum": 12 },
+    "gap": { "type": "number", "minimum": 0 },
+    "paragraphContent": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      ]
     },
     "slide": {
       "type": "object",
-      "required": ["layout"],
+      "required": ["bg", "anchor", "blocks"],
+      "additionalProperties": false,
       "properties": {
-        "layout": {
-          "type": "string",
-          "enum": ["title", "section", "bullets", "icons", "columns", "quote", "image", "final", "table", "chart"]
-        },
-        "notes": { "$ref": "#/$defs/notes" }
-      },
-      "allOf": [
-        {
-          "if": { "properties": { "layout": { "const": "title" } } },
-          "then": {
-            "required": ["title"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "kicker":   { "type": "string" },
-              "title":    { "type": "string" },
-              "subtitle": { "type": "string" },
-              "footer":   { "type": "string" }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "section" } } },
-          "then": {
-            "required": ["title"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "number": { "type": "string" },
-              "label":  { "type": "string" },
-              "title":  { "type": "string" }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "bullets" } } },
-          "then": {
-            "required": ["title", "bullets"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "kicker": { "type": "string" },
-              "title":  { "type": "string" },
-              "lead":   { "type": "string" },
-              "bullets": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 3,
-                "items": { "type": "string" }
-              }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "icons" } } },
-          "then": {
-            "required": ["title", "items"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "kicker": { "type": "string" },
-              "title":  { "type": "string" },
-              "items": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 3,
-                "items": {
-                  "type": "object",
-                  "required": ["title"],
-                  "additionalProperties": false,
-                  "properties": {
-                    "title": { "type": "string" },
-                    "desc":  { "type": "string" }
-                  }
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "columns" } } },
-          "then": {
-            "required": ["title", "columns"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "kicker": { "type": "string" },
-              "title":  { "type": "string" },
-              "columns": {
-                "type": "array",
-                "minItems": 2,
-                "maxItems": 2,
-                "items": {
-                  "type": "object",
-                  "required": ["header"],
-                  "additionalProperties": false,
-                  "properties": {
-                    "header": { "type": "string" },
-                    "lead":   { "type": "string" },
-                    "bullets": {
-                      "type": "array",
-                      "maxItems": 3,
-                      "items": { "type": "string" }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "quote" } } },
-          "then": {
-            "required": ["quote"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "quote":  { "type": "string" },
-              "author": { "type": "string" }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "image" } } },
-          "then": {
-            "required": ["title"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "kicker":  { "type": "string" },
-              "title":   { "type": "string" },
-              "caption": { "type": "string" },
-              "photo":   { "type": "string", "description": "Имя/путь файла фото (опционально). Если нет — остаётся заглушка." }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "final" } } },
-          "then": {
-            "required": ["title"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "eyebrow": { "type": "string" },
-              "title":   { "type": "string" },
-              "contacts": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "phone": { "type": "string" },
-                  "site":  { "type": "string" },
-                  "email": { "type": "string" }
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "table" } } },
-          "then": {
-            "required": ["title", "table"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "kicker": { "type": "string" },
-              "title":  { "type": "string" },
-              "table": {
-                "type": "object",
-                "required": ["headers", "rows"],
-                "additionalProperties": false,
-                "properties": {
-                  "headers": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": { "type": "string" }
-                  },
-                  "rows": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                      "type": "array",
-                      "items": { "type": ["string", "number"] }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "layout": { "const": "chart" } } },
-          "then": {
-            "required": ["title", "chart"],
-            "additionalProperties": false,
-            "properties": {
-              "layout": true, "notes": true,
-              "kicker":  { "type": "string" },
-              "title":   { "type": "string" },
-              "caption": { "type": "string" },
-              "chart": {
-                "type": "object",
-                "required": ["categories", "values"],
-                "additionalProperties": false,
-                "properties": {
-                  "categories": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": { "type": "string" }
-                  },
-                  "values": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": { "type": "number" }
-                  }
-                }
-              }
-            }
-          }
+        "bg": { "$ref": "#/$defs/background" },
+        "anchor": { "$ref": "#/$defs/anchor" },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/block" }
         }
+      }
+    },
+    "block": {
+      "oneOf": [
+        { "$ref": "#/$defs/eyebrowBlock" },
+        { "$ref": "#/$defs/headingBlock" },
+        { "$ref": "#/$defs/textBlock" },
+        { "$ref": "#/$defs/numberBlock" },
+        { "$ref": "#/$defs/ruleBlock" },
+        { "$ref": "#/$defs/listBlock" },
+        { "$ref": "#/$defs/stepsBlock" },
+        { "$ref": "#/$defs/cardBlock" },
+        { "$ref": "#/$defs/imageBlock" }
       ]
+    },
+    "eyebrowBlock": {
+      "type": "object",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "eyebrow" },
+        "text": { "type": "string" },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "color": { "$ref": "#/$defs/colorRole" }
+      }
+    },
+    "headingBlock": {
+      "type": "object",
+      "required": ["type", "role", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "heading" },
+        "role": { "$ref": "#/$defs/headingRole" },
+        "text": { "type": "string" },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "color": { "$ref": "#/$defs/colorRole" }
+      }
+    },
+    "textBlock": {
+      "type": "object",
+      "required": ["type", "role", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "text" },
+        "role": { "$ref": "#/$defs/textRole" },
+        "content": { "$ref": "#/$defs/paragraphContent" },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "color": { "$ref": "#/$defs/colorRole" }
+      }
+    },
+    "numberBlock": {
+      "type": "object",
+      "required": ["type", "role", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "number" },
+        "role": { "$ref": "#/$defs/numberRole" },
+        "text": { "type": "string" },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "color": { "$ref": "#/$defs/colorRole" }
+      }
+    },
+    "ruleBlock": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "rule" },
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "color": { "$ref": "#/$defs/colorRole" }
+      }
+    },
+    "listBlock": {
+      "type": "object",
+      "required": ["type", "role", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "list" },
+        "role": { "$ref": "#/$defs/listRole" },
+        "items": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "color": { "$ref": "#/$defs/colorRole" }
+      }
+    },
+    "stepsBlock": {
+      "type": "object",
+      "required": ["type", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "steps" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["num", "text"],
+            "additionalProperties": false,
+            "properties": {
+              "num": { "type": "string" },
+              "text": { "type": "string" }
+            }
+          }
+        },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "color": { "$ref": "#/$defs/colorRole" }
+      }
+    },
+    "cardBlock": {
+      "type": "object",
+      "required": ["type", "paras"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "card" },
+        "paras": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "role": { "$ref": "#/$defs/textRole" },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "color": { "$ref": "#/$defs/colorRole" }
+      }
+    },
+    "imageBlock": {
+      "type": "object",
+      "required": ["type", "source", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "image" },
+        "source": { "type": "string", "minLength": 1 },
+        "mode": { "$ref": "#/$defs/imageMode" },
+        "focus": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            { "type": "number", "minimum": 0, "maximum": 1 },
+            { "type": "number", "minimum": 0, "maximum": 1 }
+          ],
+          "items": false
+        },
+        "height": { "type": "number", "exclusiveMinimum": 0 },
+        "bleed": { "type": "boolean" },
+        "region": { "$ref": "#/$defs/imageRegion" },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" }
+      }
     }
   }
 }

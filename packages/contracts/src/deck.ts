@@ -1,0 +1,169 @@
+import { z } from 'zod'
+
+/**
+ * Контракт спеки колоды (CC-04, генеративный движок).
+ *
+ * Слайд — это НЕ макет-шаблон, а список блоков на сетке 12 колонок. Композитор (LLM)
+ * раскладывает ДОСЛОВНЫЙ текст сотрудника по блокам и решает визуальную форму
+ * (доминанта / воздух / ритм), но не выбирает RGB — только семантическую цветовую роль.
+ * Дизайн-код (типографика, воздух, доминанта, акценты) гарантирует движок проверками,
+ * роняющими сборку, а не эта схема. Схема лишь фиксирует ФОРМУ спеки: строгая
+ * (additionalProperties:false), одинаково парсится здесь (Zod) и в Python (jsonschema).
+ *
+ * Тот же контракт заморожен в services/deck/schema/spec.schema.json (Draft 2020-12).
+ * При правке ОБА держать синхронными — иначе композитор и движок разойдутся.
+ */
+
+// Фон слайда — брендовая роль, не цвет. Движок резолвит в RGB (CHARCOAL/CHALK/WHITE/GREEN_DARK).
+export const deckBackgroundSchema = z.enum(['dark', 'light', 'chalk', 'accent'])
+
+// Вертикальная привязка потока блоков: от верхнего поля или по центру рабочей зоны.
+export const deckAnchorSchema = z.enum(['top', 'center'])
+
+// Цветовая РОЛЬ текста/акцента. LLM говорит роль — движок выбирает RGB под фон:
+// strong — доминанта, body — основной, muted — приглушённый, accent — салат (тёмный фон)
+// или тёмно-зелёный eyebrow (светлый), on-accent — текст на акцентной плашке.
+export const deckColorRoleSchema = z.enum(['strong', 'body', 'muted', 'accent', 'on-accent'])
+
+// Роли типошкалы по типам блоков (см. engine/brand.py TYPE).
+export const headingRoleSchema = z.enum(['hero', 'display', 'h1', 'h2', 'h3'])
+export const textRoleSchema = z.enum(['lead', 'body', 'small'])
+export const numberRoleSchema = z.enum(['hero', 'display'])
+export const listRoleSchema = z.enum(['body', 'lead'])
+
+export const imageModeSchema = z.enum(['contain', 'cover'])
+export const imageRegionSchema = z.enum(['flow', 'right', 'full'])
+
+// Место блока на сетке + отступ перед ним. Всё опционально: у движка есть дефолты
+// (col 0, ширина по контенту, gap 0). col — 0-11, span — 1-12, gap — px ≥ 0.
+const gridFields = {
+  col: z.number().int().min(0).max(11).optional(),
+  span: z.number().int().min(1).max(12).optional(),
+  gap: z.number().min(0).optional(),
+}
+const colorField = { color: deckColorRoleSchema.optional() }
+
+// Абзац(ы) текста: одна строка или список абзацев.
+const paragraphContent = z.union([z.string(), z.array(z.string()).min(1)])
+
+export const eyebrowBlockSchema = z.strictObject({
+  type: z.literal('eyebrow'),
+  text: z.string(),
+  ...gridFields,
+  ...colorField,
+})
+
+export const headingBlockSchema = z.strictObject({
+  type: z.literal('heading'),
+  role: headingRoleSchema,
+  text: z.string(),
+  ...gridFields,
+  ...colorField,
+})
+
+export const textBlockSchema = z.strictObject({
+  type: z.literal('text'),
+  role: textRoleSchema,
+  content: paragraphContent,
+  ...gridFields,
+  ...colorField,
+})
+
+export const numberBlockSchema = z.strictObject({
+  type: z.literal('number'),
+  role: numberRoleSchema,
+  text: z.string(),
+  ...gridFields,
+  ...colorField,
+})
+
+export const ruleBlockSchema = z.strictObject({
+  type: z.literal('rule'),
+  width: z.number().positive().optional(),
+  ...gridFields,
+  ...colorField,
+})
+
+export const listBlockSchema = z.strictObject({
+  type: z.literal('list'),
+  role: listRoleSchema,
+  items: z.array(z.string()).min(1),
+  ...gridFields,
+  ...colorField,
+})
+
+export const stepItemSchema = z.strictObject({
+  num: z.string(),
+  text: z.string(),
+})
+
+export const stepsBlockSchema = z.strictObject({
+  type: z.literal('steps'),
+  items: z.array(stepItemSchema).min(1),
+  ...gridFields,
+  ...colorField,
+})
+
+export const cardBlockSchema = z.strictObject({
+  type: z.literal('card'),
+  paras: z.array(z.string()).min(1),
+  role: textRoleSchema.optional(),
+  ...gridFields,
+  ...colorField,
+})
+
+export const imageBlockSchema = z.strictObject({
+  type: z.literal('image'),
+  source: z.string().min(1),
+  mode: imageModeSchema,
+  focus: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional(),
+  height: z.number().positive().optional(),
+  bleed: z.boolean().optional(),
+  region: imageRegionSchema.optional(),
+  ...gridFields,
+})
+
+export const deckBlockSchema = z.discriminatedUnion('type', [
+  eyebrowBlockSchema,
+  headingBlockSchema,
+  textBlockSchema,
+  numberBlockSchema,
+  ruleBlockSchema,
+  listBlockSchema,
+  stepsBlockSchema,
+  cardBlockSchema,
+  imageBlockSchema,
+])
+
+export const deckSlideSchema = z.strictObject({
+  bg: deckBackgroundSchema,
+  anchor: deckAnchorSchema,
+  blocks: z.array(deckBlockSchema).min(1),
+})
+
+export const deckSpecSchema = z.strictObject({
+  slides: z.array(deckSlideSchema).min(1),
+})
+
+export type DeckBackground = z.infer<typeof deckBackgroundSchema>
+export type DeckAnchor = z.infer<typeof deckAnchorSchema>
+export type DeckColorRole = z.infer<typeof deckColorRoleSchema>
+export type HeadingRole = z.infer<typeof headingRoleSchema>
+export type TextRole = z.infer<typeof textRoleSchema>
+export type NumberRole = z.infer<typeof numberRoleSchema>
+export type ListRole = z.infer<typeof listRoleSchema>
+export type ImageMode = z.infer<typeof imageModeSchema>
+export type ImageRegion = z.infer<typeof imageRegionSchema>
+export type EyebrowBlock = z.infer<typeof eyebrowBlockSchema>
+export type HeadingBlock = z.infer<typeof headingBlockSchema>
+export type TextBlock = z.infer<typeof textBlockSchema>
+export type NumberBlock = z.infer<typeof numberBlockSchema>
+export type RuleBlock = z.infer<typeof ruleBlockSchema>
+export type ListBlock = z.infer<typeof listBlockSchema>
+export type StepItem = z.infer<typeof stepItemSchema>
+export type StepsBlock = z.infer<typeof stepsBlockSchema>
+export type CardBlock = z.infer<typeof cardBlockSchema>
+export type ImageBlock = z.infer<typeof imageBlockSchema>
+export type DeckBlock = z.infer<typeof deckBlockSchema>
+export type DeckSlide = z.infer<typeof deckSlideSchema>
+export type DeckSpec = z.infer<typeof deckSpecSchema>

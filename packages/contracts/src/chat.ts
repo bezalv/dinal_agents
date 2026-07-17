@@ -72,7 +72,7 @@ export const chatStreamUsageSchema = z.object({
 // Server-sent events streamed from POST /api/chats/:id/messages (and its retry).
 // The client and server MUST parse the same shape.
 // - token: chat agent text chunk.
-// - stage: job agent progress step (извлекаю → структурирую → собираю).
+// - stage: job agent progress step (извлекаю → компоную → собираю).
 // - notice: non-fatal warning (e.g. which photos were not matched by name).
 // - artifact: a produced file (job agent) with a short-lived download URL.
 // - done: terminal success (carries usage). error: terminal failure.

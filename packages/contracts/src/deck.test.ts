@@ -1,0 +1,116 @@
+import { describe, expect, test } from 'bun:test'
+
+import { deckBlockSchema, deckSpecSchema, type DeckSpec } from './index'
+
+// Замороженные примеры deck-сервиса. Zod и jsonschema (Python) обязаны принимать
+// ОДНИ И ТЕ ЖЕ примеры — иначе композитор (TS) и движок (Python) разойдутся.
+const specsDir = new URL('../../../services/deck/specs/', import.meta.url)
+
+// Валидная колода по мотивам «Метод ТРАКТ»: все 4 фона, поток блоков, steps, image-bleed.
+const validDeck: DeckSpec = {
+  slides: [
+    {
+      bg: 'dark',
+      anchor: 'top',
+      blocks: [
+        { type: 'eyebrow', text: 'Методология компании', color: 'accent' },
+        { type: 'heading', role: 'hero', text: 'ТРАКТ', color: 'strong', gap: 34 },
+        { type: 'text', role: 'lead', content: 'Как в компании создаётся AI-агент', color: 'body', span: 6 },
+      ],
+    },
+    {
+      bg: 'chalk',
+      anchor: 'top',
+      blocks: [
+        { type: 'eyebrow', text: 'Зачем', color: 'accent' },
+        { type: 'heading', role: 'display', text: 'Не изобретая порядок заново каждый раз', span: 10, gap: 40 },
+        { type: 'rule', width: 120 },
+        { type: 'text', role: 'body', content: ['Повторяемый путь.', 'Для любого сотрудника.'], span: 6 },
+      ],
+    },
+    {
+      bg: 'accent',
+      anchor: 'center',
+      blocks: [
+        { type: 'number', role: 'hero', text: '10' },
+        { type: 'text', role: 'lead', content: 'шагов от боли до эффекта' },
+      ],
+    },
+    {
+      bg: 'light',
+      anchor: 'top',
+      blocks: [
+        { type: 'eyebrow', text: 'Шаги 1–5', color: 'accent' },
+        {
+          type: 'steps',
+          items: [
+            { num: '1', text: 'Найти и сформулировать боль' },
+            { num: '2', text: 'Собрать, как работа идёт сейчас' },
+          ],
+        },
+        { type: 'list', role: 'body', items: ['Пункт раз', 'Пункт два'] },
+        { type: 'card', paras: ['Карточка с текстом.'] },
+        { type: 'image', source: 'photo.jpg', mode: 'cover', focus: [0.5, 0.4], bleed: true, region: 'right' },
+      ],
+    },
+  ],
+}
+
+describe('deck contract', () => {
+  test('parses a valid deck spec', () => {
+    expect(deckSpecSchema.parse(validDeck)).toEqual(validDeck)
+  })
+
+  test('rejects an unknown background', () => {
+    expect(() => deckSpecSchema.parse({ slides: [{ ...validDeck.slides[0], bg: 'purple' }] })).toThrow()
+  })
+
+  test('rejects an unknown anchor', () => {
+    expect(() => deckSpecSchema.parse({ slides: [{ ...validDeck.slides[0], anchor: 'middle' }] })).toThrow()
+  })
+
+  test('rejects an unknown block type', () => {
+    expect(() => deckBlockSchema.parse({ type: 'chart', data: [] })).toThrow()
+  })
+
+  test('rejects an unknown extra property (strict schema)', () => {
+    expect(() => deckBlockSchema.parse({ type: 'eyebrow', text: 'x', foo: 'bar' })).toThrow()
+  })
+
+  test('rejects a heading without its typographic role', () => {
+    expect(() => deckBlockSchema.parse({ type: 'heading', text: 'no role' })).toThrow()
+  })
+
+  test('rejects a heading role that is out of scale', () => {
+    // 'lead' is a text role, not a heading role — must not be accepted on a heading.
+    expect(() => deckBlockSchema.parse({ type: 'heading', role: 'lead', text: 'x' })).toThrow()
+  })
+
+  test('rejects a step item missing num or text', () => {
+    expect(() => deckBlockSchema.parse({ type: 'steps', items: [{ text: 'no num' }] })).toThrow()
+  })
+
+  test('rejects an empty slides array', () => {
+    expect(() => deckSpecSchema.parse({ slides: [] })).toThrow()
+  })
+
+  test('rejects a slide with no blocks', () => {
+    expect(() => deckSpecSchema.parse({ slides: [{ bg: 'dark', anchor: 'top', blocks: [] }] })).toThrow()
+  })
+
+  test('rejects a color role outside the semantic set', () => {
+    expect(() => deckBlockSchema.parse({ type: 'eyebrow', text: 'x', color: '#72D32C' })).toThrow()
+  })
+
+  test('rejects image focus outside 0..1', () => {
+    expect(() =>
+      deckBlockSchema.parse({ type: 'image', source: 'p.jpg', mode: 'cover', focus: [1.5, 0.5] }),
+    ).toThrow()
+  })
+
+  test.each(['trakt.json', 'sampler.json'])('Zod parses the frozen deck example %s', async (name) => {
+    const raw = await Bun.file(new URL(name, specsDir)).json()
+    const parsed = deckSpecSchema.parse(raw)
+    expect(parsed.slides.length).toBe(raw.slides.length)
+  })
+})

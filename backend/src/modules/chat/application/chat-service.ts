@@ -33,8 +33,8 @@ const PHOTO_TYPES = new Set(['image/jpeg', 'image/png'])
 
 const STAGE_LABELS: Record<string, string> = {
   extract: 'Извлекаю текст',
-  structurize: 'Структурирую',
-  generate: 'Собираю колоду',
+  compose: 'Компоную',
+  render: 'Собираю колоду',
   finalize: 'Сохраняю колоду',
 }
 
@@ -189,7 +189,7 @@ export class ChatService {
       throw new ChatFailure('input_required', 'Приложите документ (.docx/.txt) или впишите текст.')
     }
 
-    // The structurizer takes one text source. If a document is attached, it wins —
+    // The composer takes one text source. If a document is attached, it wins —
     // but we never silently drop the user's chat text: warn that it was ignored.
     const notices: string[] = []
     if (document && content.length > 0) {

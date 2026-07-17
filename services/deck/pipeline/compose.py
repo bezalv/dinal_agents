@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""
+Композитор · LLM (Polza, OpenAI-совместимый).
+
+Дословный текст сотрудника -> спека блоков по schema/spec.schema.json. Композитор —
+РЕЖИССЁР: решает визуальную форму (доминанта / воздух / ритм / разбивка на слайды), но
+НЕ переписывает слова. Модель пиновая — `anthropic/claude-sonnet-4.5` (как структуризатор),
+без сетевого GET /models.
+
+Ретраи (2 попытки), и КАЖДЫЙ раз причина уходит модели в контекст следующего промпта:
+- невалидный JSON / несоответствие схеме -> текст ошибки;
+- потеряны слова автора (страж дословности) -> список пропавших слов;
+- НАРУШЕНИЕ ДИЗАЙН-КОДА на рендере (`prior_error`, п.2 Сани) -> точная ошибка Canvas
+  («слайд 3 перегружен на 67px — раздели»), чтобы модель переразложила, а не мельчила.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+from openai import OpenAI
+
+import jsonschema
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from config import get_api_key, get_model, get_base_url  # noqa: E402
+from verbatim import verbatim_diff  # noqa: E402
+
+# base_url Polza — как в CC-03 (проверен живым GET /models в той сессии).
+DEFAULT_BASE_URL = "https://polza.ai/api/v1"
+# Пин композитора: без сетевого выбора модели (осознанное решение — см. ТЗ CC-04).
+DEFAULT_MODEL = "anthropic/claude-sonnet-4.5"
+
+_ROOT = Path(__file__).resolve().parent.parent
+_PROMPT_PATH = _ROOT / "compose_system_prompt.md"
+_SCHEMA_PATH = _ROOT / "schema" / "spec.schema.json"
+
+
+def load_system_prompt():
+    return _PROMPT_PATH.read_text(encoding="utf-8").rstrip()
+
+
+def load_schema():
+    return json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def build_system(schema):
+    """Промпт + сам контракт схемы (иначе модель угадывает имена полей/лимиты)."""
+    schema_block = json.dumps(schema, ensure_ascii=False, indent=2)
+    return (
+        load_system_prompt()
+        + "\n\n## Контракт (JSON Schema)\n"
+        + "Имена полей, обязательность, enum-ы ролей и лимиты — СТРОГО по этой схеме. "
+        + "Не придумывай и не переименовывай поля. Возвращай только JSON по ней:\n\n"
+        + "```json\n" + schema_block + "\n```"
+    )
+
+
+def _client():
+    base = get_base_url() or DEFAULT_BASE_URL
+    return OpenAI(base_url=base, api_key=get_api_key())
+
+
+def _pick_model(model):
+    return model or get_model() or DEFAULT_MODEL
+
+
+def _extract_json(content):
+    """Достать JSON из ответа (на случай markdown-ограждений/обрамления)."""
+    content = content.strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```[a-zA-Z]*\n?|\n?```$", "", content).strip()
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", content, re.DOTALL)
+        if m:
+            return json.loads(m.group(0))
+        raise
+
+
+def _user_message(text, mode, photos, prior_error):
+    parts = [f"Режим (mode): {mode}"]
+    if photos:
+        names = ", ".join(Path(p).name for p in photos)
+        parts.append(f"Приложенные фото (используй ТОЛЬКО эти имена в image.source): {names}")
+    else:
+        parts.append("Приложенных фото нет — image не использовать.")
+    if prior_error:
+        # п.2 Сани: точная причина провала прошлой сборки идёт в контекст, чтобы модель
+        # переразложила контент, а не воспроизвела ту же ошибку.
+        parts.append(
+            "ВНИМАНИЕ: прошлая сборка упала на нарушении дизайн-кода. Устрани причину "
+            "(разбей перегруженный слайд, усиль доминанту, добавь воздух):\n" + prior_error
+        )
+    parts.append("Текст сотрудника (раскладывай ДОСЛОВНО):\n" + text)
+    return "\n\n".join(parts)
+
+
+def _extract_usage(resp):
+    try:
+        usage = (resp.model_dump() or {}).get("usage") or {}
+    except Exception:
+        usage = {}
+    return {
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "cost_rub": usage.get("cost_rub", usage.get("cost")),
+    }
+
+
+def _accumulate_usage(acc, resp):
+    u = _extract_usage(resp)
+    acc["prompt_tokens"] = (acc.get("prompt_tokens") or 0) + (u.get("prompt_tokens") or 0)
+    acc["completion_tokens"] = (acc.get("completion_tokens") or 0) + (u.get("completion_tokens") or 0)
+    if u.get("cost_rub") is not None:
+        acc["cost_rub"] = (acc.get("cost_rub") or 0.0) + float(u["cost_rub"])
+
+
+def _verbatim_problem(text, spec):
+    """Если потеряны слова автора — вернуть текст-претензию для ретрая, иначе None.
+    Фабрикация — мягкий сигнал (морфология шумит); гейт держим на пропаже слов."""
+    missing, fabricated = verbatim_diff(text, spec)
+    if not missing and not fabricated:
+        return None
+    parts = ["Нарушена ДОСЛОВНОСТЬ (это важнее верстки):"]
+    if missing:
+        parts.append("пропали слова автора — верни их ДОСЛОВНО на место: "
+                     + ", ".join(f"{w}×{c}" for w, c in list(missing.items())[:30]))
+    if fabricated:
+        parts.append("появились слова, которых НЕТ у автора — убери/замени на авторские: "
+                     + ", ".join(sorted(fabricated)[:30]))
+    return "\n".join(parts), bool(missing)
+
+
+def compose(text, photos=None, mode="live", prior_error=None, model=None,
+            usage_out=None, verbose=False):
+    """Дословный текст -> валидная спека (dict). 2 попытки; причина провала — в контекст.
+
+    prior_error — ошибка Canvas из ПРЕДЫДУЩЕГО рендера (внешний retry в app.py): движок
+    упал на дизайн-коде, композитор должен переразложить. usage_out (если dict) копит
+    usage Polza по всем попыткам."""
+    if mode not in ("live", "read"):
+        raise ValueError(f"mode должен быть 'live' или 'read', получено: {mode!r}")
+    client = _client()
+    model = _pick_model(model)
+    schema = load_schema()
+    validator = jsonschema.Draft202012Validator(schema)
+    system = build_system(schema)
+
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": _user_message(text, mode, photos, prior_error)},
+    ]
+    if verbose:
+        print(f"[compose] модель={model}, mode={mode}, текст={len(text)} симв, "
+              f"prior_error={'да' if prior_error else 'нет'}")
+
+    valid_spec = None
+    for attempt in (1, 2):
+        resp = client.chat.completions.create(model=model, messages=messages, temperature=0)
+        if usage_out is not None:
+            _accumulate_usage(usage_out, resp)
+        content = resp.choices[0].message.content
+
+        problem = None
+        spec = None
+        try:
+            spec = _extract_json(content)
+        except (json.JSONDecodeError, ValueError) as e:
+            problem = f"Ответ не разобрался как JSON: {e}"
+
+        if spec is not None:
+            errors = sorted(validator.iter_errors(spec), key=lambda e: list(e.path))
+            if errors:
+                err_text = "\n".join(f"- {list(e.path)}: {e.message}" for e in errors[:15])
+                problem = f"JSON не соответствует схеме:\n{err_text}"
+            else:
+                valid_spec = spec
+                vb = _verbatim_problem(text, spec)
+                if vb is None:
+                    if verbose:
+                        print(f"[compose] OK с попытки {attempt}: {len(spec['slides'])} слайд(ов)")
+                    return spec
+                problem, _ = vb
+
+        if attempt == 2:
+            if valid_spec is not None:
+                # Схема ок, но осталось расхождение дословности — возвращаем как есть
+                # (морфология/предлоги шумят; жёсткий фейл сжёг бы job зря, как в CC-03).
+                if verbose:
+                    print("[compose] ВНИМАНИЕ: остаточная дословность — возвращаю валидную спеку.")
+                return valid_spec
+            raise RuntimeError(
+                f"Композитор вернул невалидный JSON дважды.\n{problem}\n\nОтвет:\n{content[:1500]}"
+            )
+
+        if verbose:
+            print(f"[compose] попытка {attempt}: {problem[:160]} — повтор")
+        messages.append({"role": "assistant", "content": content})
+        messages.append({"role": "user", "content":
+            f"{problem}\n\nВерни ТОЛЬКО исправленный JSON по схеме, без markdown-ограждений "
+            f"и пояснений. Сохрани все слова сотрудника дословно."})
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    from extract import extract_text
+    from clean import clean
+    path = sys.argv[1]
+    mode = sys.argv[2] if len(sys.argv) > 2 else "live"
+    spec = compose(clean(extract_text(path)), mode=mode, verbose=True)
+    print(json.dumps(spec, ensure_ascii=False, indent=2))

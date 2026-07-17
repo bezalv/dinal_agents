@@ -1,0 +1,352 @@
+"""
+ДИНАЛ · рендерер: спека блоков -> .pptx через движок дизайн-кода.
+
+Никакого клонирования шаблона. Каждый слайд рисуется с нуля из примитивов `brand.py`,
+а дизайн-код гарантируют проверки Canvas (роняют сборку с внятной ошибкой). Композитор
+(LLM) даёт только СЕМАНТИКУ: тип блока, роль типошкалы, цветовую роль, место на сетке
+и ДОСЛОВНЫЙ текст. Величины (RGB, кегли, интервалы, координаты) — здесь, в коде.
+
+Вход валидируется JSON-схемой (schema/spec.schema.json) ДО отрисовки — движок не должен
+гадать по кривой спеке. Вертикаль — поток + gap с двухпроходной укладкой под `anchor`
+(top / center): сначала мерим суммарную высоту блоков, потом вычисляем стартовый y.
+Картинки на вылет (bleed / region right|full) размещаются ВНЕ потока.
+"""
+import json
+from pathlib import Path
+
+import jsonschema
+from pptx import Presentation
+from pptx.enum.text import PP_ALIGN
+
+from .brand import (
+    CHALK, CHALK_LINE, CHARCOAL, COLUMNS, GREEN_DARK, MARGIN, SALAT, SLIDE_H,
+    SLIDE_W, TEXT_BODY_ON_DARK, TEXT_BODY_ON_LIGHT, TEXT_MUTED_ON_DARK,
+    TEXT_MUTED_ON_LIGHT, TYPE, WHITE, Canvas, background, col, image_contain,
+    measure, px, slide_number, text_block, text_width,
+)
+from pptx.dml.color import RGBColor
+
+_SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema" / "spec.schema.json"
+
+# Фон слайда -> заливка. Роль, а не RGB: движок решает конкретный цвет.
+BG_FILL = {"dark": CHARCOAL, "light": WHITE, "chalk": CHALK, "accent": GREEN_DARK}
+
+# Номер шага — ритм, а не акцент: приглушённый, чтобы «пять цифр» не стали пятью акцентами.
+_STEP_NUM_DARK = RGBColor(0x2A, 0x38, 0x44)
+
+# Дефолтная цветовая роль по типу блока, если композитор не задал.
+_DEFAULT_ROLE = {
+    "eyebrow": "accent",
+    "heading": "strong",
+    "number": "strong",
+    "text": "body",
+    "list": "body",
+    "card": "body",
+}
+
+# Межпараграфный и пошаговый ритм (px).
+_PARA_GAP = 10
+_STEP_ROW_GAP = 32
+_CARD_PAD = 24
+
+
+def _is_dark(bg):
+    return bg in ("dark", "accent")
+
+
+def resolve_color(role, bg):
+    """Семантическая цветовая роль -> RGB под конкретный фон. Это делает ДВИЖОК, не LLM."""
+    dark = _is_dark(bg)
+    if role == "strong":
+        return WHITE if dark else CHARCOAL
+    if role == "body":
+        if bg == "accent":
+            return CHALK
+        return TEXT_BODY_ON_DARK if dark else TEXT_BODY_ON_LIGHT
+    if role == "muted":
+        return TEXT_MUTED_ON_DARK if dark else TEXT_MUTED_ON_LIGHT
+    if role == "accent":
+        # Салат виден на тёмном; на светлом акцентный eyebrow — тёмно-зелёный.
+        return SALAT if dark else GREEN_DARK
+    if role == "on-accent":
+        return CHARCOAL
+    raise ValueError(f"неизвестная цветовая роль: {role!r}")
+
+
+def _block_color(block, bg):
+    role = block.get("color") or _DEFAULT_ROLE.get(block["type"], "body")
+    return resolve_color(role, bg)
+
+
+def _block_xw(block):
+    col_i = block.get("col", 0)
+    span = block.get("span", COLUMNS - col_i)
+    return col(col_i, span)
+
+
+def _measure_paras(paras, role, w):
+    """Высота блока из нескольких абзацев: сумма замеров + межпараграфный ритм."""
+    if not paras:
+        return 0.0
+    return sum(measure(p, role, w) for p in paras) + _PARA_GAP * (len(paras) - 1)
+
+
+def _as_paras(content):
+    return content if isinstance(content, (list, tuple)) else [content]
+
+
+# ---------------------------------------------------------------- измерение блока
+
+def _steps_geometry():
+    """Геометрия шага: узкая колонка номера слева, текст с отступом в 2 колонки."""
+    text_x = col(2)[0]
+    text_w = col(2, COLUMNS - 4)[1]  # от 2-й колонки, оставляя правое поле
+    return text_x, text_w
+
+
+def measure_block(block):
+    """Высота блока в потоке (px). Картинки вне потока сюда не приходят."""
+    t = block["type"]
+    x, w = _block_xw(block)
+
+    if t == "eyebrow":
+        return measure(block["text"], "eyebrow", w)
+    if t == "heading":
+        return measure(block["text"], block["role"], w)
+    if t == "number":
+        return measure(block["text"], block["role"], w)
+    if t == "text":
+        return _measure_paras(_as_paras(block["content"]), block["role"], w)
+    if t == "list":
+        lines = [f"—  {it}" for it in block["items"]]
+        return _measure_paras(lines, block["role"], w)
+    if t == "card":
+        role = block.get("role", "small")
+        inner = _measure_paras(block["paras"], role, w - 2 * _CARD_PAD)
+        return inner + 2 * _CARD_PAD
+    if t == "rule":
+        return 6.0
+    if t == "steps":
+        _, text_w = _steps_geometry()
+        total = 0.0
+        for item in block["items"]:
+            th = measure(item["text"], "h3", text_w)
+            nh = measure(item["num"], "h1", 150)
+            total += max(th, nh, 56) + _STEP_ROW_GAP
+        return total
+    if t == "image":
+        # image в потоке (region flow / отсутствует, без bleed) — высота задаётся явно.
+        return float(block.get("height", 240))
+    raise ValueError(f"неизвестный тип блока: {t!r}")
+
+
+# --------------------------------------------------------------- отрисовка блока
+
+def _draw_text(c, paras, role, x, y, w, color, count_size=True):
+    """Нарисовать текст и заинкать по РЕАЛЬНОЙ ширине (макс по строкам), не по колонке.
+
+    Инк ширины бокса завышал бы плотность и ложно ронял воздух: короткий заголовок
+    в широкой колонке занимает массу своих букв. Высота — по потоку (measure).
+    `count_size=False` — текст инкается и красится, но НЕ участвует в проверке доминанты
+    (для eyebrow-меток).
+    """
+    paras = _as_paras(paras)
+    h = _measure_paras(paras, role, w)
+    text_block(c.slide, paras if len(paras) > 1 else paras[0], role, x, y, w, h + 4, color=color)
+    ink_w = min(w, max((text_width(p, role, w) for p in paras), default=0.0))
+    c.ink(x, y, ink_w, h)
+    if count_size:
+        c.sizes.append(TYPE[role]["size"])
+    if color == SALAT:
+        c.accents += 1
+    return h
+
+
+def _render_block(c, block, y, bg, photos_dir, missing):
+    t = block["type"]
+    x, w = _block_xw(block)
+    color = _block_color(block, bg)
+
+    if t in ("eyebrow", "heading", "number"):
+        role = "eyebrow" if t == "eyebrow" else block["role"]
+        # eyebrow — кикер-метка: инкает (воздух/поля) и может быть акцентом, но в СРАВНЕНИЕ
+        # доминанты не входит (как исключён из verbatim). Иначе слайд «кикер + абзац» ложно
+        # падает: 14px против 20px = 1.4x. Доминанту задают заголовки/цифры/текст, не метка.
+        _draw_text(c, block["text"], role, x, y, w, color, count_size=(t != "eyebrow"))
+        return
+
+    if t == "text":
+        _draw_text(c, block["content"], block["role"], x, y, w, color)
+        return
+
+    if t == "list":
+        lines = [f"—  {it}" for it in block["items"]]
+        _draw_text(c, lines, block["role"], x, y, w, color)
+        return
+
+    if t == "rule":
+        # Салатовая акцент-полоса. Всегда SALAT (это ТОТ САМЫЙ акцент) — считается в бюджет.
+        width = block.get("width", 96)
+        c.accent(x, y, w=width, h=6)
+        return
+
+    if t == "card":
+        role = block.get("role", "small")
+        inner_w = w - 2 * _CARD_PAD
+        inner_h = _measure_paras(block["paras"], role, inner_w)
+        h = inner_h + 2 * _CARD_PAD
+        if _is_dark(bg):
+            c.card(x, y, w, h, fill=None, line=TEXT_MUTED_ON_DARK)
+            txt_color = TEXT_BODY_ON_DARK
+        else:
+            c.card(x, y, w, h, fill=WHITE, line=CHALK_LINE)
+            txt_color = TEXT_BODY_ON_LIGHT
+        text_block(c.slide, block["paras"] if len(block["paras"]) > 1 else block["paras"][0],
+                   role, x + _CARD_PAD, y + _CARD_PAD, inner_w, inner_h + 4, color=txt_color)
+        c.sizes.append(TYPE[role]["size"])
+        return
+
+    if t == "steps":
+        text_x, text_w = _steps_geometry()
+        num_color = _STEP_NUM_DARK if _is_dark(bg) else CHALK_LINE
+        txt_color = resolve_color("strong", bg)
+        yy = y
+        for item in block["items"]:
+            nh = _draw_text(c, item["num"], "h1", MARGIN, yy, 150, num_color)
+            th = _draw_text(c, item["text"], "h3", text_x, yy, text_w, txt_color)
+            yy += max(th, nh, 56) + _STEP_ROW_GAP
+        return
+
+    if t == "image":
+        _place_flow_image(c, block, y, photos_dir, missing)
+        return
+
+    raise ValueError(f"неизвестный тип блока: {t!r}")
+
+
+def _resolve_photo(source, photos_dir, missing):
+    path = Path(photos_dir) / Path(source).name
+    if not path.is_file():
+        if source not in missing:
+            missing.append(source)
+        return None
+    return path
+
+
+def _place_flow_image(c, block, y, photos_dir, missing):
+    x, w = _block_xw(block)
+    h = float(block.get("height", 240))
+    path = _resolve_photo(block["source"], photos_dir, missing)
+    if path is None:
+        return
+    if block.get("mode") == "contain":
+        image_contain(c.slide, path, x, y, w, h)
+    else:
+        focus = tuple(block.get("focus", (0.5, 0.5)))
+        c.picture(path, x, y, w, h, focus=focus)
+    c.ink(x, y, w, h)
+
+
+def _place_out_of_flow_image(c, block, photos_dir, missing):
+    """Картинка на вылет: region right — правая зона до края; full — весь слайд."""
+    path = _resolve_photo(block["source"], photos_dir, missing)
+    region = block.get("region")
+    focus = tuple(block.get("focus", (0.5, 0.5)))
+    if region == "full":
+        x, y, w, h = 0, 0, SLIDE_W, SLIDE_H
+    else:  # right (или bleed без региона) — правая зона от col до правого края
+        col_i = block.get("col", 7)
+        x = col(col_i)[0]
+        y, w, h = 0, SLIDE_W - x, SLIDE_H
+    if path is None:
+        return
+    c.picture(path, x, y, w, h, focus=focus, bleed=True)
+
+
+def _is_out_of_flow(block):
+    return block["type"] == "image" and (
+        block.get("bleed") or block.get("region") in ("right", "full")
+    )
+
+
+# --------------------------------------------------------------------- слайд
+
+def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
+    bg = slide_spec["bg"]
+    anchor = slide_spec["anchor"]
+    blocks = slide_spec["blocks"]
+
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    background(slide, prs, BG_FILL[bg])
+    c = Canvas(slide, f"слайд {index:02d} ({bg})")
+
+    flow = [b for b in blocks if not _is_out_of_flow(b)]
+    oof = [b for b in blocks if _is_out_of_flow(b)]
+
+    # 1) фоновый слой — картинки на вылет (под контентом)
+    for b in oof:
+        _place_out_of_flow_image(c, b, photos_dir, missing)
+
+    # 2) двухпроходная укладка потока: сначала меряем, потом ставим стартовый y
+    heights = [measure_block(b) for b in flow]
+    gaps = [b.get("gap", 0) for b in flow]
+    stack_h = sum(heights) + sum(gaps[:-1]) if flow else 0.0
+    work_top, work_bottom = MARGIN, SLIDE_H - MARGIN
+    if anchor == "center":
+        # НЕ клампим к MARGIN: если стек выше рабочей зоны, стартовый y уходит ВЫШЕ
+        # верхнего поля — и _check_bounds роняет сборку по верху (п.1). Молчаливого
+        # среза сверху быть не должно: перегруженный центр — сигнал переразложить.
+        y = work_top + (work_bottom - work_top - stack_h) / 2
+    else:
+        y = work_top
+
+    for b, h, gap in zip(flow, heights, gaps):
+        _render_block(c, b, y, bg, photos_dir, missing)
+        y += h + gap
+
+    # 3) логотип на первом и последнем слайде (как в прототипе), затем номер слайда
+    if index == 1 or index == total:
+        variant = "white" if _is_dark(bg) else "color"
+        c.logo(MARGIN, SLIDE_H - MARGIN - 30, height=30, variant=variant)
+    slide_number(slide, index, total, dark=_is_dark(bg))
+
+    # 4) движок проверяет себя — нарушение дизайн-кода роняет сборку с внятной ошибкой
+    c.check()
+
+
+# --------------------------------------------------------------------- вход
+
+def _load_schema():
+    return json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def validate_spec(spec):
+    """Валидировать спеку JSON-схемой ДО отрисовки. Кривой вход — понятная ошибка, не рендер."""
+    validator = jsonschema.Draft202012Validator(_load_schema())
+    errors = sorted(validator.iter_errors(spec), key=lambda e: list(e.path))
+    if errors:
+        lines = "\n".join(f"- {list(e.path)}: {e.message}" for e in errors[:15])
+        raise ValueError(f"Спека не соответствует контракту:\n{lines}")
+
+
+def render(spec, out_path, photos_dir=None):
+    """Спека блоков -> .pptx. Возвращает {slides, missing_photos}.
+
+    Любое нарушение дизайн-кода на слайде роняет сборку `CompositionError` с указанием
+    правила и величины нарушения — это сигнал композитору переразложить контент.
+    """
+    validate_spec(spec)
+    photos_dir = photos_dir or "."
+    missing: list[str] = []
+
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = px(SLIDE_W), px(SLIDE_H)
+
+    slides = spec["slides"]
+    total = len(slides)
+    for i, slide_spec in enumerate(slides, 1):
+        _render_slide(prs, slide_spec, i, total, photos_dir, missing)
+
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    prs.save(str(out_path))
+    return {"slides": total, "missing_photos": missing}

@@ -1,0 +1,33 @@
+{
+  "slides": [
+    {
+      "bg": "light",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Все типы блоков", "color": "accent", "gap": 24 },
+        { "type": "heading", "role": "h1", "text": "Один слайд — весь словарь", "color": "strong", "span": 9, "gap": 30 },
+        { "type": "text", "role": "body", "content": ["Первый абзац основного текста.", "Второй абзац — проверяем список параграфов."], "color": "body", "span": 8, "gap": 24 },
+        { "type": "list", "role": "body", "items": ["Пункт списка один", "Пункт списка два"], "span": 8, "gap": 24 },
+        { "type": "card", "role": "small", "paras": ["Обведённая карточка с короткой мыслью."], "span": 5 }
+      ]
+    },
+    {
+      "bg": "dark",
+      "anchor": "center",
+      "blocks": [
+        { "type": "eyebrow", "text": "Доминанта", "color": "accent", "gap": 22 },
+        { "type": "number", "role": "hero", "text": "42", "color": "strong", "gap": 28 },
+        { "type": "text", "role": "lead", "content": "цифра как главный герой слайда", "color": "body", "span": 6 }
+      ]
+    },
+    {
+      "bg": "chalk",
+      "anchor": "top",
+      "blocks": [
+        { "type": "eyebrow", "text": "Картинка в потоке", "color": "accent", "gap": 24 },
+        { "type": "heading", "role": "h2", "text": "Фото вписано без искажения", "color": "strong", "span": 10, "gap": 28 },
+        { "type": "image", "source": "demo.jpg", "mode": "contain", "height": 240, "col": 0, "span": 6 }
+      ]
+    }
+  ]
+}

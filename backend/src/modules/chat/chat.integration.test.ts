@@ -318,7 +318,7 @@ maybeDescribe('chat API integration', () => {
         attempt += 1
         yield { type: 'stage', stage: 'extract' }
         if (attempt === 1) throw new Error('deck-service down')
-        yield { type: 'stage', stage: 'generate' }
+        yield { type: 'stage', stage: 'render' }
         yield {
           type: 'done',
           artifactId: 'retry-artifact',
@@ -426,9 +426,9 @@ maybeDescribe('chat API integration', () => {
     const gatedDeck: DeckClient = {
       async *generate() {
         yield { type: 'stage', stage: 'extract' }
-        yield { type: 'stage', stage: 'structurize' }
+        yield { type: 'stage', stage: 'compose' }
         await gate // block before finishing — the "tab" closes here
-        yield { type: 'stage', stage: 'generate' }
+        yield { type: 'stage', stage: 'render' }
         yield {
           type: 'done',
           artifactId: 'gated-artifact',

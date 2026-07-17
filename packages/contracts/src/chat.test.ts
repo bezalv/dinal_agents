@@ -107,7 +107,7 @@ describe('chat contracts', () => {
     const errorEvent: ChatStreamEvent = { type: 'error', message: 'polza упала' }
     expect(chatStreamEventSchema.parse(errorEvent)).toEqual(errorEvent)
 
-    const stageEvent: ChatStreamEvent = { type: 'stage', stage: 'structurize', label: 'Структурирую' }
+    const stageEvent: ChatStreamEvent = { type: 'stage', stage: 'compose', label: 'Компоную' }
     expect(chatStreamEventSchema.parse(stageEvent)).toEqual(stageEvent)
 
     const noticeEvent: ChatStreamEvent = { type: 'notice', message: 'Фото не найдено: schema.png' }

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Структуризатор · конфиг доступа к Polza.
+Пайплайн deck · конфиг доступа к Polza.
 
-Секреты НЕ хардкодим — читаем из окружения / structurizer/.env.
+Секреты НЕ хардкодим — читаем из окружения / services/deck/.env.
 Если POLZA_API_KEY пуст — падаем с понятной ошибкой, а не молча.
 """
 import os
@@ -14,13 +14,13 @@ try:
 except ImportError:                       # без python-dotenv полагаемся на os.environ
     _HAS_DOTENV = False
 
-# deck-service .env lives at services/deck/.env (one level up from structurizer/).
+# deck-service .env lives at services/deck/.env (one level up from pipeline/).
 _ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 _loaded = False
 
 
 def load_env():
-    """Подтянуть structurizer/.env (один раз). Без файла — берём из окружения сессии."""
+    """Подтянуть services/deck/.env (один раз). Без файла — берём из окружения сессии."""
     global _loaded
     if _loaded:
         return
@@ -34,7 +34,7 @@ def get_api_key():
     key = (os.environ.get("POLZA_API_KEY") or "").strip()
     if not key:
         raise RuntimeError(
-            "POLZA_API_KEY не задан. Впиши ключ в structurizer/.env "
+            "POLZA_API_KEY не задан. Впиши ключ в services/deck/.env "
             "(строка POLZA_API_KEY=...) либо выставь переменную окружения POLZA_API_KEY."
         )
     return key
