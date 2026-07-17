@@ -1,0 +1,467 @@
+import type {
+  ChatDetailResponse,
+  ChatMessageDto,
+  ChatStreamEvent,
+  ChatSummaryDto,
+  SendMessageAttachment,
+} from '@dinal-agents/contracts'
+
+import { ChatFailure } from '../domain/errors'
+import { buildModelMessages, deriveTitle, type HistoryMessage, type ModelMessage } from '../domain/message'
+import type { JobRegistry } from './job-registry'
+import type {
+  AgentLookup,
+  AttachmentStorage,
+  ChatAgent,
+  ChatRepository,
+  DeckClient,
+  DeckEvent,
+  DeckGenerateInput,
+  InputAttachmentInput,
+  LlmProvider,
+} from './ports'
+
+const STREAM_INTERRUPTED_MESSAGE = 'Генерация прервана. Попробуйте повторить.'
+const PROVIDER_ERROR_MESSAGE = 'Не удалось получить ответ модели. Попробуйте повторить.'
+const DECK_ERROR_MESSAGE = 'Не удалось собрать презентацию. Попробуйте повторить.'
+const PPTX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+const DOCUMENT_TYPES = new Set([
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+])
+const PHOTO_TYPES = new Set(['image/jpeg', 'image/png'])
+
+const STAGE_LABELS: Record<string, string> = {
+  extract: 'Извлекаю текст',
+  structurize: 'Структурирую',
+  generate: 'Собираю колоду',
+  finalize: 'Сохраняю колоду',
+}
+
+type DeckDoneEvent = Extract<DeckEvent, { type: 'done' }>
+
+export type PreparedChat = {
+  kind: 'chat'
+  assistantMessageId: string
+  model: string
+  modelMessages: ModelMessage[]
+}
+
+export type PreparedJob = {
+  kind: 'job'
+  assistantMessageId: string
+  deckInput: DeckGenerateInput
+  ownerId: string
+  /** Non-fatal warnings surfaced before generation (e.g. chat text ignored). */
+  notices: string[]
+}
+
+export type Prepared = PreparedChat | PreparedJob
+
+export type SendInput = {
+  content?: string
+  attachments?: SendMessageAttachment[]
+}
+
+type ChatServiceDependencies = {
+  repository: ChatRepository
+  provider: LlmProvider
+  getAgent: AgentLookup
+  jobRegistry: JobRegistry
+  deckClient: DeckClient | null
+  attachmentStorage: AttachmentStorage | null
+  artifactMaxBytes: number
+  maxPhotos: number
+}
+
+export class ChatService {
+  constructor(private readonly dependencies: ChatServiceDependencies) {}
+
+  listChats(userId: string): Promise<ChatSummaryDto[]> {
+    return this.dependencies.repository.listChatsByUser(userId)
+  }
+
+  async createChat(userId: string, agentSlug: string): Promise<ChatDetailResponse> {
+    const agent = this.requireAvailableAgent(agentSlug)
+    const chat = await this.dependencies.repository.createChat({ userId, agentSlug: agent.slug, title: 'Новый чат' })
+    return { chat }
+  }
+
+  async getChat(userId: string, chatId: string): Promise<ChatDetailResponse> {
+    const chat = await this.dependencies.repository.getChatForUser(userId, chatId)
+    if (!chat) throw this.notFound()
+    await this.enrichDownloadUrls(userId, chatId, chat.messages)
+    return { chat }
+  }
+
+  async renameChat(userId: string, chatId: string, title: string): Promise<ChatDetailResponse> {
+    const chat = await this.dependencies.repository.renameChatForUser(userId, chatId, title)
+    if (!chat) throw this.notFound()
+    await this.enrichDownloadUrls(userId, chatId, chat.messages)
+    return { chat }
+  }
+
+  async deleteChat(userId: string, chatId: string): Promise<void> {
+    const deleted = await this.dependencies.repository.deleteChatForUser(userId, chatId)
+    if (!deleted) throw this.notFound()
+  }
+
+  /**
+   * Validate + persist the user message and a fresh assistant message, then return a
+   * plan the transport dispatches on: a chat agent streams inline (tied to the request,
+   * client abort cancels it); a job agent runs detached and is observed. Throws before
+   * any stream opens so failures surface as JSON errors.
+   */
+  async prepareMessage(userId: string, chatId: string, input: SendInput): Promise<Prepared> {
+    const chat = await this.dependencies.repository.getChatForUser(userId, chatId)
+    if (!chat) throw this.notFound()
+    const agent = this.requireAvailableAgent(chat.agentSlug)
+    const content = (input.content ?? '').trim()
+
+    if (agent.kind === 'job') {
+      return this.prepareJob(userId, chatId, agent, content, input.attachments ?? [], chat.messages.length === 0)
+    }
+    return this.prepareChat(chatId, agent, content, chat.messages)
+  }
+
+  /** Re-run a failed assistant message (chat regenerates text; job re-runs the deck). */
+  async prepareRetry(userId: string, chatId: string, messageId: string): Promise<Prepared> {
+    const chat = await this.dependencies.repository.getChatForUser(userId, chatId)
+    if (!chat) throw this.notFound()
+
+    const index = chat.messages.findIndex((message) => message.id === messageId)
+    const target = index >= 0 ? chat.messages[index] : undefined
+    if (!target || target.role !== 'assistant' || target.status !== 'failed') {
+      throw new ChatFailure('message_not_retryable', 'Это сообщение нельзя повторить.')
+    }
+    const agent = this.requireAvailableAgent(chat.agentSlug)
+
+    if (agent.kind === 'job') {
+      const userMessage = this.precedingUserMessage(chat.messages, index)
+      const deckInput = await this.buildDeckInputForRetry(userId, chatId, userMessage)
+      await this.dependencies.repository.restartAssistantMessage(messageId, agent.model)
+      return { kind: 'job', assistantMessageId: messageId, deckInput, ownerId: userId, notices: [] }
+    }
+
+    const history = this.historyForModel(chat.messages.slice(0, index))
+    const restarted = await this.dependencies.repository.restartAssistantMessage(messageId, agent.model)
+    return {
+      kind: 'chat',
+      assistantMessageId: restarted.id,
+      model: agent.model,
+      modelMessages: buildModelMessages(agent.systemPrompt, history, agent.contextWindowMessages),
+    }
+  }
+
+  private async prepareChat(
+    chatId: string,
+    agent: ChatAgent,
+    content: string,
+    priorMessages: readonly ChatMessageDto[],
+  ): Promise<PreparedChat> {
+    if (content.length === 0) throw new ChatFailure('input_required', 'Введите сообщение.')
+    const title = priorMessages.length === 0 ? deriveTitle(content) : undefined
+    const userMessage = await this.dependencies.repository.appendUserMessage({ chatId, content, title })
+    const history: HistoryMessage[] = [
+      ...this.historyForModel(priorMessages),
+      { role: 'user', content: userMessage.content },
+    ]
+    const assistant = await this.dependencies.repository.startAssistantMessage({ chatId, model: agent.model })
+    return {
+      kind: 'chat',
+      assistantMessageId: assistant.id,
+      model: agent.model,
+      modelMessages: buildModelMessages(agent.systemPrompt, history, agent.contextWindowMessages),
+    }
+  }
+
+  private async prepareJob(
+    userId: string,
+    chatId: string,
+    agent: ChatAgent,
+    content: string,
+    attachments: SendMessageAttachment[],
+    isFirstMessage: boolean,
+  ): Promise<PreparedJob> {
+    const { attachmentStorage } = this.requireDeck()
+    const { document, photos } = this.classifyAttachments(userId, attachments)
+    if (content.length === 0 && !document) {
+      throw new ChatFailure('input_required', 'Приложите документ (.docx/.txt) или впишите текст.')
+    }
+
+    // The structurizer takes one text source. If a document is attached, it wins —
+    // but we never silently drop the user's chat text: warn that it was ignored.
+    const notices: string[] = []
+    if (document && content.length > 0) {
+      notices.push('Текст в чате проигнорирован: материал для презентации взят из приложенного документа.')
+    }
+
+    const title = isFirstMessage ? deriveTitle(document ? document.filename : content || 'Презентация') : undefined
+    const userMessage = await this.dependencies.repository.appendUserMessage({ chatId, content, title })
+    await this.dependencies.repository.addInputAttachments(userMessage.id, [...(document ? [document] : []), ...photos])
+
+    const deckInput = await this.buildDeckInput(attachmentStorage, document, content, photos)
+    const assistant = await this.dependencies.repository.startAssistantMessage({ chatId, model: agent.model })
+    return { kind: 'job', assistantMessageId: assistant.id, deckInput, ownerId: userId, notices }
+  }
+
+  /** Stream a chat-agent reply (tied to the request; client abort cancels the model). */
+  async *streamReply(prepared: PreparedChat, signal?: AbortSignal): AsyncGenerator<ChatStreamEvent> {
+    const { assistantMessageId, model, modelMessages } = prepared
+    let accumulated = ''
+    try {
+      for await (const chunk of this.dependencies.provider.stream({ model, messages: modelMessages, signal })) {
+        if (chunk.type === 'token') {
+          accumulated += chunk.text
+          yield { type: 'token', text: chunk.text }
+          continue
+        }
+        const completed = await this.dependencies.repository.completeAssistantMessage(assistantMessageId, {
+          content: accumulated,
+          promptTokens: chunk.usage.promptTokens,
+          completionTokens: chunk.usage.completionTokens,
+          costRub: chunk.usage.costRub,
+        })
+        yield { type: 'done', messageId: completed.id, usage: chunk.usage }
+        return
+      }
+      const completed = await this.dependencies.repository.completeAssistantMessage(assistantMessageId, {
+        content: accumulated,
+        promptTokens: null,
+        completionTokens: null,
+        costRub: null,
+      })
+      yield {
+        type: 'done',
+        messageId: completed.id,
+        usage: { promptTokens: null, completionTokens: null, costRub: null },
+      }
+    } catch (error) {
+      const message = isAbortError(error, signal) ? STREAM_INTERRUPTED_MESSAGE : PROVIDER_ERROR_MESSAGE
+      await this.dependencies.repository.failAssistantMessage(assistantMessageId, { content: accumulated, error: message })
+      yield { type: 'error', message }
+    }
+  }
+
+  /**
+   * Start a detached job run. Returns immediately; the work continues even if the
+   * client disconnects. Events are published to the registry for SSE observers.
+   */
+  startJob(prepared: PreparedJob): void {
+    this.dependencies.jobRegistry.start(prepared.assistantMessageId)
+    void this.runJob(prepared)
+  }
+
+  observeJob(messageId: string): AsyncIterable<ChatStreamEvent> {
+    return this.dependencies.jobRegistry.observe(messageId)
+  }
+
+  isJobRunning(messageId: string): boolean {
+    return this.dependencies.jobRegistry.isRunning(messageId)
+  }
+
+  /** Ownership check for the reconnect stream endpoint. */
+  async assertJobMessage(userId: string, chatId: string, messageId: string): Promise<void> {
+    const chat = await this.dependencies.repository.getChatForUser(userId, chatId)
+    if (!chat || !chat.messages.some((message) => message.id === messageId && message.role === 'assistant')) {
+      throw this.notFound()
+    }
+  }
+
+  private async runJob(prepared: PreparedJob): Promise<void> {
+    const { assistantMessageId, deckInput, ownerId } = prepared
+    const registry = this.dependencies.jobRegistry
+    try {
+      const { deckClient, attachmentStorage } = this.requireDeck()
+      let done: DeckDoneEvent | undefined
+      for await (const event of deckClient.generate(deckInput)) {
+        if (event.type === 'stage') {
+          registry.publish(assistantMessageId, { type: 'stage', stage: event.stage, label: stageLabel(event.stage) })
+          continue
+        }
+        done = event
+      }
+      if (!done) throw new Error('deck-service не вернул результат')
+      if (done.byteSize > this.dependencies.artifactMaxBytes) {
+        throw new Error('Готовая презентация превышает допустимый размер.')
+      }
+      if (done.missingPhotos.length > 0) {
+        registry.publish(assistantMessageId, {
+          type: 'notice',
+          message: `Не нашлись фото по имени: ${done.missingPhotos.join(', ')}. Колода собрана без них.`,
+        })
+      }
+
+      registry.publish(assistantMessageId, { type: 'stage', stage: 'finalize', label: stageLabel('finalize') })
+      const body = await deckClient.openArtifact(done.artifactId)
+      const { storageKey } = await attachmentStorage.putArtifact({
+        ownerId,
+        filename: 'deck.pptx',
+        contentType: PPTX_CONTENT_TYPE,
+        byteSize: done.byteSize,
+        body,
+      })
+      const message = await this.dependencies.repository.createArtifactAttachment(assistantMessageId, {
+        filename: 'deck.pptx',
+        contentType: PPTX_CONTENT_TYPE,
+        byteSize: done.byteSize,
+        storageKey,
+      })
+      await this.dependencies.repository.completeAssistantMessage(assistantMessageId, {
+        content: `Готово: ${done.slides} слайд(ов).`,
+        promptTokens: done.usage.promptTokens,
+        completionTokens: done.usage.completionTokens,
+        costRub: done.usage.costRub,
+      })
+
+      const artifact = message.attachments.find((attachment) => attachment.kind === 'artifact')
+      if (artifact) {
+        const downloadUrl = await attachmentStorage.presignDownload(storageKey)
+        registry.publish(assistantMessageId, { type: 'artifact', attachment: { ...artifact, downloadUrl }, downloadUrl })
+      }
+      registry.publish(assistantMessageId, { type: 'done', messageId: assistantMessageId, usage: done.usage })
+    } catch (error) {
+      const message = jobErrorMessage(error)
+      await this.dependencies.repository.failAssistantMessage(assistantMessageId, { content: '', error: message })
+      registry.publish(assistantMessageId, { type: 'error', message })
+    } finally {
+      registry.finish(assistantMessageId)
+    }
+  }
+
+  private classifyAttachments(userId: string, attachments: SendMessageAttachment[]) {
+    const documents: InputAttachmentInput[] = []
+    const photos: InputAttachmentInput[] = []
+    for (const attachment of attachments) {
+      if (!attachment.key.startsWith(`attachments/${userId}/`)) {
+        throw new ChatFailure('invalid_attachment', 'Недопустимое вложение.')
+      }
+      const row: InputAttachmentInput = {
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        byteSize: attachment.byteSize,
+        storageKey: attachment.key,
+      }
+      if (DOCUMENT_TYPES.has(attachment.contentType)) documents.push(row)
+      else if (PHOTO_TYPES.has(attachment.contentType)) photos.push(row)
+      else throw new ChatFailure('invalid_attachment', `Тип файла не поддерживается: ${attachment.filename}`)
+    }
+    if (documents.length > 1) throw new ChatFailure('invalid_attachment', 'Приложите только один документ.')
+    if (photos.length > this.dependencies.maxPhotos) {
+      throw new ChatFailure('invalid_attachment', `Слишком много фото (максимум ${this.dependencies.maxPhotos}).`)
+    }
+    return { document: documents[0], photos }
+  }
+
+  private async buildDeckInput(
+    storage: AttachmentStorage,
+    document: InputAttachmentInput | undefined,
+    content: string,
+    photos: InputAttachmentInput[],
+  ): Promise<DeckGenerateInput> {
+    const photoInputs = await Promise.all(
+      photos.map(async (photo) => ({ url: await storage.presignDownload(photo.storageKey), filename: photo.filename })),
+    )
+    if (document) {
+      return {
+        document: { url: await storage.presignDownload(document.storageKey), filename: document.filename },
+        photos: photoInputs,
+        mode: 'live',
+      }
+    }
+    return { text: content, photos: photoInputs, mode: 'live' }
+  }
+
+  private async buildDeckInputForRetry(
+    userId: string,
+    chatId: string,
+    userMessage: ChatMessageDto,
+  ): Promise<DeckGenerateInput> {
+    const { attachmentStorage } = this.requireDeck()
+    const keys = await this.dependencies.repository.getChatAttachmentKeys(userId, chatId)
+    const keyById = new Map(keys.map((entry) => [entry.id, entry.storageKey]))
+    const inputs = userMessage.attachments.filter((attachment) => attachment.kind === 'input')
+    const documentDto = inputs.find((attachment) => DOCUMENT_TYPES.has(attachment.contentType))
+    const photoDtos = inputs.filter((attachment) => PHOTO_TYPES.has(attachment.contentType))
+
+    const photoInputs = await Promise.all(
+      photoDtos.map(async (photo) => ({
+        url: await attachmentStorage.presignDownload(keyById.get(photo.id) as string),
+        filename: photo.filename,
+      })),
+    )
+    if (documentDto) {
+      return {
+        document: {
+          url: await attachmentStorage.presignDownload(keyById.get(documentDto.id) as string),
+          filename: documentDto.filename,
+        },
+        photos: photoInputs,
+        mode: 'live',
+      }
+    }
+    return { text: userMessage.content, photos: photoInputs, mode: 'live' }
+  }
+
+  private precedingUserMessage(messages: readonly ChatMessageDto[], assistantIndex: number): ChatMessageDto {
+    for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+      const message = messages[i]
+      if (message && message.role === 'user') return message
+    }
+    throw new ChatFailure('message_not_retryable', 'Не найдено исходное сообщение для повтора.')
+  }
+
+  private async enrichDownloadUrls(userId: string, chatId: string, messages: ChatMessageDto[]): Promise<void> {
+    const storage = this.dependencies.attachmentStorage
+    if (!storage) return
+    if (!messages.some((message) => message.attachments.length > 0)) return
+    const keys = await this.dependencies.repository.getChatAttachmentKeys(userId, chatId)
+    const keyById = new Map(keys.map((entry) => [entry.id, entry.storageKey]))
+    for (const message of messages) {
+      for (const attachment of message.attachments) {
+        const storageKey = keyById.get(attachment.id)
+        if (storageKey) attachment.downloadUrl = await storage.presignDownload(storageKey)
+      }
+    }
+  }
+
+  private requireAvailableAgent(slug: string): ChatAgent {
+    const agent = this.dependencies.getAgent(slug)
+    if (!agent) throw new ChatFailure('agent_not_found', 'Агент не найден.')
+    if (agent.availability !== 'available') throw new ChatFailure('agent_not_available', 'Этот агент появится позже.')
+    return agent
+  }
+
+  private requireDeck(): { deckClient: DeckClient; attachmentStorage: AttachmentStorage } {
+    const { deckClient, attachmentStorage } = this.dependencies
+    if (!deckClient || !attachmentStorage) {
+      throw new ChatFailure('deck_unavailable', 'Генератор презентаций сейчас недоступен.')
+    }
+    return { deckClient, attachmentStorage }
+  }
+
+  private historyForModel(messages: readonly ChatMessageDto[]): HistoryMessage[] {
+    return messages
+      .filter((message) => message.role === 'user' || message.status === 'completed')
+      .map((message) => ({ role: message.role, content: message.content }))
+  }
+
+  private notFound(): ChatFailure {
+    return new ChatFailure('chat_not_found', 'Чат не найден.')
+  }
+}
+
+function stageLabel(stage: string): string {
+  return STAGE_LABELS[stage] ?? stage
+}
+
+function jobErrorMessage(error: unknown): string {
+  if (error instanceof ChatFailure) return error.message
+  if (error instanceof Error && error.message) return `${DECK_ERROR_MESSAGE} (${error.message})`
+  return DECK_ERROR_MESSAGE
+}
+
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'APIUserAbortError')
+}

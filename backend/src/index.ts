@@ -1,7 +1,19 @@
 import { createApp } from './app'
+import { sweepInflightMessages } from './modules/chat'
 import { createBackendRuntime } from './runtime'
 
 const runtime = createBackendRuntime()
+
+// Zombie sweep: the in-memory job registry does not survive a restart, so mark
+// any orphaned in-flight message failed instead of leaving it "streaming" forever.
+// Non-fatal: a startup DB hiccup must not stop the server from booting.
+try {
+  const swept = await sweepInflightMessages(runtime.prisma)
+  if (swept > 0) console.log(`Swept ${swept} orphaned in-flight message(s) to failed`)
+} catch (error) {
+  console.error('Startup in-flight sweep failed (continuing):', error)
+}
+
 const app = createApp({ env: runtime.env, prisma: runtime.prisma })
 
 const server = Bun.serve({

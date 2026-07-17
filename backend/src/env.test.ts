@@ -8,6 +8,7 @@ describe('loadEnv', () => {
       DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
       JWT_SECRET: '12345678901234567890123456789012',
       CORS_ORIGINS: 'http://localhost:5173, http://localhost:8081',
+      POLZA_API_KEY: 'polza-key',
     })
 
     expect(env.PORT).toBe(3000)
@@ -19,6 +20,25 @@ describe('loadEnv', () => {
     expect(env.SPACES_UPLOAD_URL_TTL_SECONDS).toBe(900)
     expect(env.SPACES_DOWNLOAD_URL_TTL_SECONDS).toBe(300)
     expect(env.SPACES_PUBLIC_CACHE_CONTROL).toBe('public, max-age=31536000, immutable')
+    expect(env.POLZA_BASE_URL).toBe('https://polza.ai/api/v1')
+    expect(env.CHAT_LLM_FAKE).toBe(false)
+  })
+
+  test('requires POLZA_API_KEY and fails fast when it is missing', () => {
+    expect(() =>
+      loadEnv({
+        DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
+        JWT_SECRET: '12345678901234567890123456789012',
+      }),
+    ).toThrow('POLZA_API_KEY')
+
+    expect(() =>
+      loadEnv({
+        DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
+        JWT_SECRET: '12345678901234567890123456789012',
+        POLZA_API_KEY: '   ',
+      }),
+    ).toThrow('POLZA_API_KEY')
   })
 
   test('requires complete DigitalOcean Spaces configuration when storage is enabled', () => {
@@ -26,6 +46,7 @@ describe('loadEnv', () => {
       loadEnv({
         DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
         JWT_SECRET: '12345678901234567890123456789012',
+        POLZA_API_KEY: 'polza-key',
         SPACES_BUCKET: 'uploads',
       }),
     ).toThrow()
@@ -33,6 +54,7 @@ describe('loadEnv', () => {
       loadEnv({
         DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
         JWT_SECRET: '12345678901234567890123456789012',
+        POLZA_API_KEY: 'polza-key',
         SPACES_CDN_BASE_URL: 'https://images.example.com',
       }),
     ).toThrow()
@@ -40,6 +62,7 @@ describe('loadEnv', () => {
     const env = loadEnv({
       DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
       JWT_SECRET: '12345678901234567890123456789012',
+      POLZA_API_KEY: 'polza-key',
       SPACES_REGION: 'nyc3',
       SPACES_BUCKET: 'uploads',
       SPACES_ENDPOINT: 'https://nyc3.digitaloceanspaces.com',
@@ -59,6 +82,7 @@ describe('loadEnv', () => {
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
         JWT_SECRET: 'replace-with-at-least-32-random-characters',
+        POLZA_API_KEY: 'polza-key',
       }),
     ).toThrow('JWT_SECRET')
 
@@ -66,6 +90,7 @@ describe('loadEnv', () => {
       loadEnv({
         DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
         JWT_SECRET: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        POLZA_API_KEY: 'polza-key',
         COOKIE_SECURE: 'true',
         CORS_ORIGINS: 'https://web.example.com',
       }),
@@ -76,6 +101,7 @@ describe('loadEnv', () => {
     const baseEnv = {
       DATABASE_URL: 'postgresql://superuser:superpassword@localhost:54329/dinal_agents',
       JWT_SECRET: '12345678901234567890123456789012',
+      POLZA_API_KEY: 'polza-key',
     }
 
     expect(() =>

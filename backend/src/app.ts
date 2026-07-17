@@ -5,15 +5,34 @@ import { secureHeaders } from 'hono/secure-headers'
 import type { DbClient } from './db'
 import type { AppEnv } from './env'
 import { errorResponse, handleError, validationErrorHook } from './http/errors'
+import { createAgentsModule } from './modules/agents'
 import { createAuthModule, type AuthHttpEnv } from './modules/auth'
+import { createChatModule, type DeckClient, type LlmProvider } from './modules/chat'
+import { createUploadsModule } from './modules/uploads'
+import { createStorageServiceFromEnv } from './storage/service'
 
 type CreateAppOptions = {
   env: AppEnv
   prisma: DbClient
+  /** Injectable LLM provider for tests/E2E; production resolves it from env. */
+  chatProvider?: LlmProvider
+  /** Injectable deck-service client for tests/E2E; production resolves it from env. */
+  deckClient?: DeckClient
 }
 
-export function createApp({ env, prisma }: CreateAppOptions) {
+export function createApp({ env, prisma, chatProvider, deckClient }: CreateAppOptions) {
+  const storage = createStorageServiceFromEnv(env)
   const auth = createAuthModule({ db: prisma, env })
+  const agents = createAgentsModule({ requireAuth: auth.requireAuth })
+  const uploads = createUploadsModule({ requireAuth: auth.requireAuth, storage })
+  const chat = createChatModule({
+    db: prisma,
+    env,
+    requireAuth: auth.requireAuth,
+    storage,
+    provider: chatProvider,
+    deckClient,
+  })
   const app = new OpenAPIHono<AuthHttpEnv>({
     defaultHook: validationErrorHook,
   })
@@ -27,7 +46,7 @@ export function createApp({ env, prisma }: CreateAppOptions) {
         return env.CORS_ORIGINS.includes(origin) ? origin : null
       },
       allowHeaders: ['Content-Type', 'Authorization'],
-      allowMethods: ['GET', 'POST', 'OPTIONS'],
+      allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
       credentials: true,
       maxAge: 600,
     }),
@@ -46,6 +65,9 @@ export function createApp({ env, prisma }: CreateAppOptions) {
   })
 
   app.route('/api/auth', auth.routes)
+  app.route('/api/agents', agents.routes)
+  app.route('/api/uploads', uploads.routes)
+  app.route('/api/chats', chat.routes)
 
   app.doc('/openapi.json', {
     openapi: '3.0.0',

@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 
@@ -24,10 +25,14 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [accessToken, setAccessTokenState] = useState<string | null>(null)
   const [isBootstrapping, setIsBootstrapping] = useState(true)
 
+  const accessTokenRef = useRef(accessToken)
+  accessTokenRef.current = accessToken
+
   const setAccessToken = useCallback(
     (nextAccessToken: string | null) => setAccessTokenState(nextAccessToken),
     [],
   )
+  const getAccessToken = useCallback(() => accessTokenRef.current, [])
   const handleAuthExpired = useCallback(() => {
     clearAuthenticatedSession(queryClient, setAccessToken)
   }, [queryClient, setAccessToken])
@@ -94,6 +99,17 @@ export function AuthProvider({ children }: PropsWithChildren) {
     await logoutAsync()
   }, [logoutAsync])
 
+  const refreshAccessToken = useCallback(async () => {
+    try {
+      const { accessToken: nextAccessToken } = await api.refresh()
+      setAccessToken(nextAccessToken)
+      return nextAccessToken
+    } catch {
+      await api.expireSession()
+      return null
+    }
+  }, [api, setAccessToken])
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user: meQuery.data?.user ?? null,
@@ -102,8 +118,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
       register,
       login,
       logout,
+      getAccessToken,
+      refreshAccessToken,
     }),
-    [isBootstrapping, login, logout, meQuery.data?.user, register],
+    [getAccessToken, isBootstrapping, login, logout, meQuery.data?.user, refreshAccessToken, register],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

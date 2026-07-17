@@ -53,6 +53,22 @@ const envSchema = z.object({
   SPACES_UPLOAD_URL_TTL_SECONDS: z.coerce.number().int().positive().max(7 * 24 * 60 * 60).default(15 * 60),
   SPACES_DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().positive().max(7 * 24 * 60 * 60).default(5 * 60),
   SPACES_PUBLIC_CACHE_CONTROL: stringWithDefault('public, max-age=31536000, immutable'),
+  POLZA_API_KEY: z
+    .string({
+      error:
+        'POLZA_API_KEY is required. Get a key at https://polza.ai and set it in backend/.env before starting the backend.',
+    })
+    .trim()
+    .min(1, 'POLZA_API_KEY must not be empty'),
+  POLZA_BASE_URL: stringWithDefault('https://polza.ai/api/v1'),
+  CHAT_LLM_FAKE: booleanStringSchema,
+  // MinIO (local S3) needs path-style addressing; DigitalOcean/Yandex use virtual-hosted (false).
+  SPACES_FORCE_PATH_STYLE: booleanStringSchema,
+  // Internal deck-service (presentation generator). DECK_FAKE swaps it for a fake in tests/E2E.
+  DECK_SERVICE_URL: stringWithDefault('http://127.0.0.1:8787'),
+  DECK_FAKE: booleanStringSchema,
+  DECK_ARTIFACT_MAX_BYTES: z.coerce.number().int().positive().default(25 * 1024 * 1024),
+  ATTACHMENT_MAX_PHOTOS: z.coerce.number().int().positive().default(20),
 }).superRefine((env, ctx) => {
   validateJwtSecret(env, ctx)
   validateCorsOrigins(env, ctx)

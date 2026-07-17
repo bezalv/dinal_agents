@@ -55,6 +55,8 @@ Keep an explicit username and password in Prisma connection URLs even on local n
 
 `COOKIE_SECURE=false` is appropriate for local HTTP; production should use `COOKIE_SECURE=true` with exact HTTPS origins in `CORS_ORIGINS`. Production browser auth uses `SameSite=None; Secure` refresh cookies, so wildcard, empty, or path-bearing CORS origins are invalid. Cookie-backed `refresh` and `logout` requests also require a trusted `Origin` in production cookie mode.
 
+`POLZA_API_KEY` is required: the backend refuses to start without it. It is the key for the OpenAI-compatible [polza.ai](https://polza.ai) model provider that powers the chat agents; `POLZA_BASE_URL` defaults to `https://polza.ai/api/v1`. The key stays server-side and is never exposed to the browser. Set `CHAT_LLM_FAKE=true` to swap the real provider for a deterministic fake — used only by automated tests and E2E so they never call polza or spend money.
+
 DigitalOcean Spaces env is optional. Leave `SPACES_*` blank until the product needs uploads, media, exports, or downloads. When storage is active, configure the complete Spaces group in `backend/.env` and follow [../docs/STORAGE.md](../docs/STORAGE.md).
 
 ## Runtime Entrypoints

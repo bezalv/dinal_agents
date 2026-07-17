@@ -15,6 +15,7 @@ model User {
   createdAt    DateTime      @default(now()) @map("created_at")
   updatedAt    DateTime      @updatedAt @map("updated_at")
   sessions     AuthSession[]
+  chats        Chat[]
 
   @@map("users")
 }
@@ -34,4 +35,75 @@ model AuthSession {
   @@index([userId], map: "auth_sessions_user_id_idx")
   @@index([expiresAt], map: "auth_sessions_expires_at_idx")
   @@map("auth_sessions")
+}
+
+enum MessageRole {
+  user
+  assistant
+
+  @@map("message_role")
+}
+
+enum MessageStatus {
+  pending
+  streaming
+  completed
+  failed
+
+  @@map("message_status")
+}
+
+enum AttachmentKind {
+  input
+  artifact
+
+  @@map("attachment_kind")
+}
+
+model Chat {
+  id        String    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  userId    String    @db.Uuid @map("user_id")
+  agentSlug String    @map("agent_slug")
+  title     String
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade, map: "chats_user_id_fkey")
+  messages  Message[]
+
+  @@index([userId, updatedAt], map: "chats_user_id_updated_at_idx")
+  @@map("chats")
+}
+
+model Message {
+  id               String        @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  chatId           String        @db.Uuid @map("chat_id")
+  role             MessageRole
+  content          String        @db.Text
+  status           MessageStatus
+  model            String?
+  promptTokens     Int?          @map("prompt_tokens")
+  completionTokens Int?          @map("completion_tokens")
+  costRub          Decimal?      @db.Decimal(12, 6) @map("cost_rub")
+  error            String?
+  createdAt        DateTime      @default(now()) @map("created_at")
+  chat             Chat          @relation(fields: [chatId], references: [id], onDelete: Cascade, map: "messages_chat_id_fkey")
+  attachments      Attachment[]
+
+  @@index([chatId, createdAt], map: "messages_chat_id_created_at_idx")
+  @@map("messages")
+}
+
+model Attachment {
+  id          String         @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  messageId   String         @db.Uuid @map("message_id")
+  kind        AttachmentKind
+  filename    String
+  contentType String         @map("content_type")
+  byteSize    Int            @map("byte_size")
+  storageKey  String         @map("storage_key")
+  createdAt   DateTime       @default(now()) @map("created_at")
+  message     Message        @relation(fields: [messageId], references: [id], onDelete: Cascade, map: "attachments_message_id_fkey")
+
+  @@index([messageId], map: "attachments_message_id_idx")
+  @@map("attachments")
 }

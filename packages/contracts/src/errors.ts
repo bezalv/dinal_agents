@@ -6,6 +6,7 @@ export const apiErrorCodeSchema = z.enum([
   'FORBIDDEN',
   'NOT_FOUND',
   'CONFLICT',
+  'UNPROCESSABLE_ENTITY',
   'VALIDATION_ERROR',
   'INTERNAL_ERROR',
 ])

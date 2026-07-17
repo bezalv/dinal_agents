@@ -1,6 +1,6 @@
 import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 
-import { AppPage, HomePage, RootLayout } from './pages'
+import { AppPage, ChatRoutePage, HomePage, RootLayout } from './pages'
 
 const rootRoute = createRootRoute({
   component: RootLayout,
@@ -18,7 +18,13 @@ const appRoute = createRoute({
   component: AppPage,
 })
 
-const routeTree = rootRoute.addChildren([indexRoute, appRoute])
+const chatRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/chat',
+  component: ChatRoutePage,
+})
+
+const routeTree = rootRoute.addChildren([indexRoute, appRoute, chatRoute])
 
 export const router = createRouter({ routeTree })
 

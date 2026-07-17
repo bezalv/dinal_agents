@@ -1,2 +1,6 @@
+export * from './agents'
+export * from './attachment'
 export * from './auth'
+export * from './chat'
 export * from './errors'
+export * from './uploads'

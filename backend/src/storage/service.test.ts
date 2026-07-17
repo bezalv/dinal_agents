@@ -109,6 +109,14 @@ describe('storageConfigFromEnv', () => {
         SPACES_UPLOAD_URL_TTL_SECONDS: 900,
         SPACES_DOWNLOAD_URL_TTL_SECONDS: 300,
         SPACES_PUBLIC_CACHE_CONTROL: 'public, max-age=31536000, immutable',
+        POLZA_API_KEY: 'test-polza-key',
+        POLZA_BASE_URL: 'https://polza.ai/api/v1',
+        CHAT_LLM_FAKE: true,
+        SPACES_FORCE_PATH_STYLE: false,
+        DECK_SERVICE_URL: 'http://127.0.0.1:8787',
+        DECK_FAKE: true,
+        DECK_ARTIFACT_MAX_BYTES: 25 * 1024 * 1024,
+        ATTACHMENT_MAX_PHOTOS: 20,
       }),
     ).toBeNull()
   })

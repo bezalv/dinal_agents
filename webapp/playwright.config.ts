@@ -31,6 +31,18 @@ const backendEnv = normalizeEnv({
     process.env.JWT_SECRET ?? 'web-e2e-secret-at-least-thirty-two-characters',
   CORS_ORIGINS: [frontendUrl, 'http://localhost:5173'].join(','),
   COOKIE_SECURE: 'false',
+  // E2E never hits real polza or the real deck-service: force the fakes and a
+  // placeholder key so env validation passes even without real credentials.
+  POLZA_API_KEY: process.env.POLZA_API_KEY ?? 'e2e-fake-polza-key',
+  CHAT_LLM_FAKE: 'true',
+  DECK_FAKE: 'true',
+  // Local MinIO (docker compose up -d minio createbuckets) for attachment storage.
+  SPACES_REGION: 'us-east-1',
+  SPACES_BUCKET: 'dinal-agents',
+  SPACES_ENDPOINT: 'http://localhost:9000',
+  SPACES_ACCESS_KEY_ID: 'minioadmin',
+  SPACES_SECRET_ACCESS_KEY: 'minioadmin',
+  SPACES_FORCE_PATH_STYLE: 'true',
 })
 
 export default defineConfig({

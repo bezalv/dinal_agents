@@ -13,6 +13,7 @@ import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import { Typography } from '@/components/ui/typography'
 import { AuthForm, useAuth } from '@/features/auth'
+import { ChatPage } from '@/features/chat'
 import { cn } from '@/lib/utils'
 
 const navLinkClass = cn(
@@ -39,6 +40,11 @@ export function RootLayout() {
             <Typography asChild variant="control" tone="muted">
               <Link to="/app" className={navLinkClass}>
                 App
+              </Link>
+            </Typography>
+            <Typography asChild variant="control" tone="muted">
+              <Link to="/chat" className={navLinkClass}>
+                Chat
               </Link>
             </Typography>
           </nav>
@@ -160,6 +166,35 @@ export function AppPage() {
       </div>
     </section>
   )
+}
+
+export function ChatRoutePage() {
+  const auth = useAuth()
+
+  if (auth.isBootstrapping) {
+    return <LoadingState />
+  }
+
+  if (!auth.user) {
+    return (
+      <section className="mx-auto grid w-full max-w-6xl gap-6 px-5 py-16">
+        <Badge variant="outline" className="w-fit">
+          Protected
+        </Badge>
+        <div className="grid max-w-3xl gap-4">
+          <Typography variant="h1">Login required</Typography>
+          <Typography className="max-w-2xl" tone="muted">
+            Войдите, чтобы открыть чат с агентами.
+          </Typography>
+        </div>
+        <Button asChild size="lg" className="w-fit">
+          <Link to="/">Go to auth</Link>
+        </Button>
+      </section>
+    )
+  }
+
+  return <ChatPage />
 }
 
 function LoadingState() {
