@@ -28,6 +28,9 @@ _CONTENT_EXTRACTORS = {
     "list": lambda b: list(b.get("items", [])),
     "steps": lambda b: [it.get("text", "") for it in b.get("items", [])],  # num — служебный
     "card": lambda b: list(b.get("paras", [])),
+    # fields: и метка (авторское название поля — «Цель шага», «Проверка»), и текст —
+    # слова автора, лишь визуально приглушённые. Обе части идут в сверку дословности.
+    "fields": lambda b: [x for it in b.get("items", []) for x in (it.get("label", ""), it.get("text", ""))],
 }
 
 

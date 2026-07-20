@@ -48,6 +48,9 @@ _DEFAULT_ROLE = {
 _PARA_GAP = 10
 _STEP_ROW_GAP = 32
 _CARD_PAD = 24
+# labeled-строки (fields): метка вплотную над текстом, ряды с небольшим воздухом.
+_FIELD_LABEL_GAP = 2
+_FIELD_ROW_GAP = 14
 
 
 def _is_dark(bg):
@@ -134,6 +137,12 @@ def measure_block(block):
             nh = measure(item["num"], "h1", 150)
             total += max(th, nh, 56) + _STEP_ROW_GAP
         return total
+    if t == "fields":
+        total = 0.0
+        for item in block["items"]:
+            total += (measure(item["label"], "eyebrow", w) + _FIELD_LABEL_GAP
+                      + measure(item["text"], "small", w) + _FIELD_ROW_GAP)
+        return total - _FIELD_ROW_GAP if block["items"] else 0.0
     if t == "image":
         # image в потоке (region flow / отсутствует, без bleed) — высота задаётся явно.
         return float(block.get("height", 240))
@@ -215,6 +224,19 @@ def _render_block(c, block, y, bg, photos_dir, missing):
             nh = _draw_text(c, item["num"], "h1", MARGIN, yy, 150, num_color)
             th = _draw_text(c, item["text"], "h3", text_x, yy, text_w, txt_color)
             yy += max(th, nh, 56) + _STEP_ROW_GAP
+        return
+
+    if t == "fields":
+        # Компактные labeled-строки: метка (eyebrow-роль, приглушённая, ВНЕ доминанты)
+        # над текстом (small). Служебные поля подчинены доминанте слайда, не равны ей.
+        label_color = resolve_color("muted", bg)
+        text_color = resolve_color("body", bg)
+        yy = y
+        for item in block["items"]:
+            lh = _draw_text(c, item["label"], "eyebrow", x, yy, w, label_color, count_size=False)
+            yy += lh + _FIELD_LABEL_GAP
+            th = _draw_text(c, item["text"], "small", x, yy, w, text_color)
+            yy += th + _FIELD_ROW_GAP
         return
 
     if t == "image":
@@ -327,6 +349,21 @@ def validate_spec(spec):
     if errors:
         lines = "\n".join(f"- {list(e.path)}: {e.message}" for e in errors[:15])
         raise ValueError(f"Спека не соответствует контракту:\n{lines}")
+
+
+def validate_slide(slide_spec, index, total, photos_dir=None):
+    """Отрендерить ОДИН слайд в throwaway-презентацию и прогнать проверки движка.
+
+    Слайды независимы по вертикали (каждый — свой холст), поэтому проверить слайд можно
+    в изоляции: `index`/`total` берём настоящими (влияют на логотип/номер и потому на поля).
+    Схему валидирует вызывающий (build) один раз для всей колоды. Raises `CompositionError`
+    при нарушении дизайн-кода. Возвращает список недостающих фото ЭТОГО слайда.
+    """
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = px(SLIDE_W), px(SLIDE_H)
+    missing: list[str] = []
+    _render_slide(prs, slide_spec, index, total, photos_dir or ".", missing)
+    return missing
 
 
 def render(spec, out_path, photos_dir=None):

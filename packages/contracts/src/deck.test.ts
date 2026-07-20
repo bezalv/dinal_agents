@@ -108,6 +108,20 @@ describe('deck contract', () => {
     ).toThrow()
   })
 
+  test('parses a fields block with labeled rows', () => {
+    expect(
+      deckBlockSchema.parse({
+        type: 'fields',
+        items: [{ label: 'Цель', text: 'Получить формулировку' }],
+        span: 8,
+      }),
+    ).toBeTruthy()
+  })
+
+  test('rejects a field item missing label or text', () => {
+    expect(() => deckBlockSchema.parse({ type: 'fields', items: [{ text: 'нет метки' }] })).toThrow()
+  })
+
   test.each(['trakt.json', 'sampler.json'])('Zod parses the frozen deck example %s', async (name) => {
     const raw = await Bun.file(new URL(name, specsDir)).json()
     const parsed = deckSpecSchema.parse(raw)

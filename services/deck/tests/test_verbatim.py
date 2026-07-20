@@ -86,6 +86,18 @@ def test_steps_num_is_not_verbatim_but_text_is():
     assert "1" not in _tokens(collected)
 
 
+def test_fields_label_and_text_both_verbatim():
+    # у fields и метка (авторское название поля), и текст — слова автора, оба в сверке
+    spec = _spec_with(
+        {"type": "fields", "items": [
+            {"label": "Цель шага", "text": "Получить одну ясную формулировку"},
+        ]},
+    )
+    toks = _tokens(collect_author_text(spec))
+    for w in ("цель", "шага", "получить", "формулировку"):
+        assert w in toks, f"слово {w!r} из fields потеряно в сверке"
+
+
 def test_structural_fields_excluded():
     spec = _spec_with(
         {"type": "heading", "role": "hero", "text": "боль", "color": "strong", "col": 0, "span": 9},

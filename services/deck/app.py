@@ -63,9 +63,7 @@ sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE / "pipeline"))
 from pipeline.extract import extract_text  # noqa: E402
 from pipeline.clean import clean  # noqa: E402
-from pipeline.compose import compose  # noqa: E402
-from engine.render import render  # noqa: E402
-from engine.brand import CompositionError  # noqa: E402
+from pipeline.build import build_deck  # noqa: E402
 
 ARTIFACT_DIR = Path(
     os.environ.get("DECK_ARTIFACT_DIR", Path(tempfile.gettempdir()) / "dinal_deck_artifacts")
@@ -73,8 +71,6 @@ ARTIFACT_DIR = Path(
 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 ARTIFACT_TTL_SECONDS = int(os.environ.get("DECK_ARTIFACT_TTL_SECONDS", "3600"))
 DOWNLOAD_TIMEOUT = int(os.environ.get("DECK_DOWNLOAD_TIMEOUT", "120"))
-# Внешний retry: провал дизайн-кода на рендере -> переразложить композитором.
-COMPOSE_RENDER_ATTEMPTS = int(os.environ.get("DECK_COMPOSE_ATTEMPTS", "2"))
 PPTX_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 app = FastAPI(title="ДИНАЛ · deck-service")
@@ -110,26 +106,6 @@ def _download(url: str, dest: Path):
 @app.get("/health")
 def health():
     return {"ok": True, "engine": True}
-
-
-def _compose_and_render(cleaned, photo_names, mode, out_pptx, work, usage):
-    """Композитор -> движок с внешним ретраем: провал дизайн-кода уходит композитору
-    в контекст (prior_error), он переразлагает; после исчерпания попыток — ошибка наверх."""
-    work = Path(work)
-    prior_error = None
-    last_exc = None
-    for attempt in range(1, COMPOSE_RENDER_ATTEMPTS + 1):
-        spec = compose(cleaned, photos=photo_names, mode=mode,
-                       prior_error=prior_error, usage_out=usage)
-        (work / "spec.json").write_text(
-            json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        try:
-            return render(spec, out_pptx, photos_dir=str(work))
-        except CompositionError as exc:
-            last_exc = exc
-            prior_error = str(exc)
-    raise last_exc
 
 
 @app.post("/generate")
@@ -169,7 +145,7 @@ async def generate(req: Request):
             yield json.dumps({"stage": "render"}) + "\n"
             artifact_id = uuid.uuid4().hex
             out_pptx = ARTIFACT_DIR / f"{artifact_id}.pptx"
-            result = _compose_and_render(cleaned, photo_names, mode, out_pptx, work, usage)
+            result = build_deck(cleaned, photo_names, mode, out_pptx, str(work), usage)
 
             yield json.dumps(
                 {

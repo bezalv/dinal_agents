@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""
+Сборка колоды с ПЕР-СЛАЙДОВЫМ ретраем (CC-05).
+
+Прошлая механика (CC-04) роняла рендер всей колоды при провале ОДНОГО слайда и
+рекомпоновывала весь дек — на длинных колодах это лотерея (перепаковка одного слайда
+двигала другой). Слайды независимы по вертикали (каждый — свой холст), поэтому чиним
+владеющий слой: полный compose один раз, затем послайдовая проверка; упавший слайд
+пересобирается В ИЗОЛЯЦИИ (`recompose_slide`, текст ошибки Canvas в контексте), соседние
+не трогаются. После N неудач по слайду — честный `DeckBuildError` с указанием слайда.
+"""
+import json
+from pathlib import Path
+
+from engine.brand import CompositionError
+from engine.render import render, validate_slide, validate_spec
+
+from .compose import compose, recompose_slide
+
+# Жёсткий лимит попыток на ОДИН слайд. Больше — значит контент этого слайда объективно
+# не ложится в дизайн-код; честнее упасть, чем крутить бесконечно.
+PER_SLIDE_ATTEMPTS = 3
+
+
+class DeckBuildError(Exception):
+    """Слайд не удалось разложить в дизайн-код за отведённые попытки."""
+
+
+def _deck_context(slides):
+    """Короткий конспект колоды для промпта пересборки — чтобы слайд не выпал из ритма."""
+    lines = []
+    for i, s in enumerate(slides, 1):
+        head = ""
+        for b in s["blocks"]:
+            if b["type"] in ("heading", "number"):
+                head = b.get("text", "")
+                break
+            if b["type"] == "eyebrow" and not head:
+                head = b.get("text", "")
+        lines.append(f"{i}. фон {s['bg']} — {head[:40]}")
+    return "\n".join(lines)
+
+
+def _dump(debug_dir, name, obj):
+    if debug_dir:
+        Path(debug_dir, name).write_text(
+            json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+
+def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
+               per_slide_attempts=PER_SLIDE_ATTEMPTS, debug_dir=None):
+    """Полный compose -> послайдовая проверка/пересборка -> финальный рендер.
+
+    Возвращает {slides, missing_photos}. Кидает DeckBuildError, если какой-то слайд не
+    удалось разложить за `per_slide_attempts` попыток (с указанием слайда и причины).
+    usage копится по всем вызовам Polza (первичный compose + пересборки). `debug_dir` (опц.) —
+    куда сдампить base_spec.json/final_spec.json для разбора без повторного платного прогона.
+    """
+    spec = compose(cleaned, photos=photo_names, mode=mode, usage_out=usage)
+    _dump(debug_dir, "base_spec.json", spec)  # сохранить ДО валидации — не потерять при падении
+    validate_spec(spec)  # схема всей колоды — один раз
+    slides = list(spec["slides"])
+
+    # Идём по позициям. Упавший слайд пересобираем В ИЗОЛЯЦИИ: результат — 1 или 2 слайда
+    # (разбивка при переполнении), вклеиваем на место позиции — соседи не двигаются логически,
+    # только сдвигается нумерация (total пересчитываем). total берём актуальным каждый раз.
+    i = 0
+    while i < len(slides):
+        attempts = 0
+        while True:
+            total = len(slides)
+            try:
+                validate_slide(slides[i], i + 1, total, photos_dir)
+                break
+            except CompositionError as exc:
+                attempts += 1
+                if attempts >= per_slide_attempts:
+                    raise DeckBuildError(
+                        f"слайд {i + 1}/{total} не удалось разложить в дизайн-код за "
+                        f"{attempts} попыток. Последняя ошибка движка: {exc}"
+                    )
+                new_slides = recompose_slide(
+                    slides[i], str(exc), _deck_context(slides), i + 1, total,
+                    mode=mode, usage_out=usage,
+                )
+                slides[i:i + 1] = new_slides  # вклейка 1–2 слайдов на место упавшего
+        i += 1
+
+    _dump(debug_dir, "final_spec.json", {"slides": slides})
+    # Финальный рендер — авторитетная проверка всей колоды с корректным total у каждого слайда.
+    return render({"slides": slides}, out_pptx, photos_dir=photos_dir)

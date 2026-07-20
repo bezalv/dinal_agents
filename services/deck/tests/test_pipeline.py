@@ -1,9 +1,10 @@
 """Пайплайн композитор→движок на ФЕЙКАХ (реальный polza запрещён).
 
-Покрываем механику CC-04, а не сеть:
+Покрываем механику, а не сеть:
 - compose: невалидный JSON / пропажа слов автора -> ретрай с причиной В КОНТЕКСТЕ; usage копится;
-- app._compose_and_render: провал дизайн-кода (CompositionError) -> переразложить,
-  причём точная ошибка Canvas уходит композитору в prior_error (п.2 Сани).
+- build_deck (CC-05): пер-слайдовый ретрай — падение одного слайда чинит ТОЛЬКО его,
+  соседи целы; после N попыток — честный DeckBuildError с id слайда;
+- recompose_slide: пересборка одного слайда сохраняет его дословный текст.
 """
 import json
 import sys
@@ -15,7 +16,6 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "pipeline"))
 
-import app  # noqa: E402
 from pipeline import compose as compose_mod  # noqa: E402
 
 AUTHOR = "Проверки бинарны. Критерий приёмки отвечает да или нет."
@@ -121,58 +121,97 @@ def test_compose_passes_prior_error_into_first_prompt(monkeypatch):
     assert "перегружен на 67px" in first_user_msg
 
 
-# ---------------------------------------------- app: внешний retry на CompositionError
+# ------------------------------------------- build_deck: пер-слайдовый ретрай (CC-05)
 
-def test_compose_render_external_retry_feeds_canvas_error(monkeypatch, tmp_path):
-    # Первая спека роняет дизайн-код (центр-перегруз), вторая — валидна.
-    from engine.brand import CompositionError
+from pipeline import build as build_mod  # noqa: E402
 
-    overloaded = {
-        "slides": [{"bg": "dark", "anchor": "center", "blocks": [
-            {"type": "heading", "role": "hero", "text": "Очень длинный тяжёлый заголовок в много строк подряд", "span": 10, "gap": 40},
-            {"type": "heading", "role": "display", "text": "И крупный подзаголовок для перегруза центра слайда", "span": 10, "gap": 40},
-            {"type": "heading", "role": "h1", "text": "И третий тяжёлый блок выталкивает стек за поле", "span": 10, "gap": 40},
-            {"type": "text", "role": "body", "content": "Хвост, добивающий переполнение.", "span": 8},
-        ]}]
-    }
-    seen_prior = []
-    specs = [overloaded, GOOD_SPEC]
+_OVERLOADED = {"bg": "dark", "anchor": "center", "blocks": [
+    {"type": "heading", "role": "hero", "text": "Очень длинный тяжёлый заголовок в много строк подряд", "span": 10, "gap": 40},
+    {"type": "heading", "role": "display", "text": "И крупный подзаголовок для перегруза центра слайда", "span": 10, "gap": 40},
+    {"type": "heading", "role": "h1", "text": "И третий тяжёлый блок выталкивает стек за поле", "span": 10, "gap": 40},
+    {"type": "text", "role": "body", "content": "Хвост, добивающий переполнение.", "span": 8},
+]}
 
-    def fake_compose(cleaned, photos=None, mode="live", prior_error=None, usage_out=None):
-        seen_prior.append(prior_error)
+
+def _valid_slide(txt):
+    return {"bg": "light", "anchor": "top", "blocks": [
+        {"type": "eyebrow", "text": "РАЗДЕЛ", "color": "accent", "gap": 24},
+        {"type": "heading", "role": "h1", "text": txt, "color": "strong", "span": 9, "gap": 30},
+        {"type": "text", "role": "body", "content": "короткий пояснительный текст здесь", "color": "body", "span": 7},
+    ]}
+
+
+def test_build_deck_per_slide_retry_fixes_only_failing_slide(monkeypatch, tmp_path):
+    good1, good3 = _valid_slide("Первый раздел"), _valid_slide("Третий раздел")
+    deck = {"slides": [good1, dict(_OVERLOADED), good3]}
+    monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+
+    calls = []
+
+    def fake_recompose(slide, error, ctx, idx, total, mode="live", usage_out=None):
+        calls.append((idx, error))
         if usage_out is not None:
-            usage_out["cost_rub"] = (usage_out.get("cost_rub") or 0) + 0.5
-        return specs[len(seen_prior) - 1]
+            usage_out["cost_rub"] = (usage_out.get("cost_rub") or 0) + 0.2
+        return [_valid_slide("Починенный второй")]
 
-    monkeypatch.setattr(app, "compose", fake_compose)
+    monkeypatch.setattr(build_mod, "recompose_slide", fake_recompose)
 
-    work = tmp_path / "work"
-    work.mkdir()
     out = tmp_path / "deck.pptx"
     usage = {}
-    result = app._compose_and_render(AUTHOR, [], "live", out, work, usage)
+    result = build_mod.build_deck("текст", [], "live", out, str(tmp_path), usage)
 
-    assert result["slides"] == 1
+    assert result["slides"] == 3
     assert out.is_file()
-    assert len(seen_prior) == 2, "должна быть вторая попытка после CompositionError"
-    assert seen_prior[0] is None
-    assert seen_prior[1] and "поле" in seen_prior[1], "ошибка Canvas должна уйти в prior_error"
-    assert usage["cost_rub"] == 1.0
+    # Пересобран ТОЛЬКО упавший слайд (2), соседи не трогались.
+    assert len(calls) == 1 and calls[0][0] == 2, f"ожидалась одна пересборка слайда 2, было {calls}"
+    assert "поле" in calls[0][1], "ошибка Canvas должна уйти в пересборку"
+    assert usage["cost_rub"] == 0.2
 
 
-def test_compose_render_raises_after_attempts(monkeypatch, tmp_path):
-    from engine.brand import CompositionError
+def test_build_deck_split_grows_deck(monkeypatch, tmp_path):
+    # Пересборка РАЗБИВАЕТ упавший слайд на два — колода растёт, соседи целы.
+    deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED), _valid_slide("Три")]}
+    monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "recompose_slide",
+                        lambda *a, **k: [_valid_slide("Второй-А"), _valid_slide("Второй-Б")])
+    result = build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
+    assert result["slides"] == 4, "разбивка одного слайда на два должна дать 4 слайда из 3"
 
-    overloaded = {
-        "slides": [{"bg": "dark", "anchor": "center", "blocks": [
-            {"type": "heading", "role": "hero", "text": "Очень длинный тяжёлый заголовок в много строк подряд", "span": 10, "gap": 40},
-            {"type": "heading", "role": "display", "text": "И крупный подзаголовок для перегруза центра слайда", "span": 10, "gap": 40},
-            {"type": "heading", "role": "h1", "text": "И третий тяжёлый блок выталкивает стек за поле", "span": 10, "gap": 40},
-            {"type": "text", "role": "body", "content": "Хвост, добивающий переполнение.", "span": 8},
-        ]}]
-    }
-    monkeypatch.setattr(app, "compose", lambda *a, **k: overloaded)
-    work = tmp_path / "work"
-    work.mkdir()
-    with pytest.raises(CompositionError):
-        app._compose_and_render(AUTHOR, [], "live", tmp_path / "d.pptx", work, {})
+
+def test_build_deck_all_valid_no_recompose(monkeypatch, tmp_path):
+    deck = {"slides": [_valid_slide("Раз"), _valid_slide("Два")]}
+    monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    called = []
+    monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: called.append(1))
+    result = build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
+    assert result["slides"] == 2
+    assert not called, "валидная колода не должна дёргать пересборку"
+
+
+def test_build_deck_fails_with_slide_id_after_attempts(monkeypatch, tmp_path):
+    deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED), _valid_slide("Три")]}
+    monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    # пересборка возвращает всё тот же перегруженный слайд — не ложится никогда
+    monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [dict(_OVERLOADED)])
+    with pytest.raises(build_mod.DeckBuildError, match="слайд 2"):
+        build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
+
+
+def test_recompose_slide_preserves_verbatim(monkeypatch):
+    orig = {"bg": "dark", "anchor": "top", "blocks": [
+        {"type": "heading", "role": "h2", "text": "Проверки бинарны"},
+        {"type": "text", "role": "body", "content": "Критерий приёмки отвечает да или нет"},
+    ]}
+    # 1-я пересборка теряет «приёмки»; страж дословности слайда гонит на 2-ю.
+    dropped = json.loads(json.dumps(orig))
+    dropped["blocks"][1]["content"] = "Критерий отвечает да или нет"
+    fixed = json.loads(json.dumps(orig))
+    fixed["bg"] = "light"  # другая раскладка, тот же текст
+    client = _patch_client(monkeypatch, [
+        json.dumps(dropped, ensure_ascii=False), json.dumps(fixed, ensure_ascii=False),
+    ])
+    slides = compose_mod.recompose_slide(orig, "слайд перегружен", index=2, total=5, usage_out={})
+    assert slides[0]["bg"] == "light"
+    assert len(client.chat.completions.calls) == 2
+    retry_msg = client.chat.completions.calls[1][-1]["content"]
+    assert "ДОСЛОВНОСТЬ" in retry_msg and "приёмки" in retry_msg

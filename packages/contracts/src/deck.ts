@@ -112,6 +112,21 @@ export const cardBlockSchema = z.strictObject({
   ...colorField,
 })
 
+// Компактная labeled-строка: `label` (метка, рисуется eyebrow-ролью — маленькая,
+// приглушённая) + `text` (small). Для служебных полей повторяющегося блока (Цель /
+// Продукт / Проверка), чтобы они были ПОДЧИНЕНЫ доминанте, а не четырьмя равными абзацами.
+export const fieldItemSchema = z.strictObject({
+  label: z.string(),
+  text: z.string(),
+})
+
+export const fieldsBlockSchema = z.strictObject({
+  type: z.literal('fields'),
+  items: z.array(fieldItemSchema).min(1),
+  ...gridFields,
+  ...colorField,
+})
+
 export const imageBlockSchema = z.strictObject({
   type: z.literal('image'),
   source: z.string().min(1),
@@ -132,6 +147,7 @@ export const deckBlockSchema = z.discriminatedUnion('type', [
   listBlockSchema,
   stepsBlockSchema,
   cardBlockSchema,
+  fieldsBlockSchema,
   imageBlockSchema,
 ])
 
@@ -163,6 +179,8 @@ export type ListBlock = z.infer<typeof listBlockSchema>
 export type StepItem = z.infer<typeof stepItemSchema>
 export type StepsBlock = z.infer<typeof stepsBlockSchema>
 export type CardBlock = z.infer<typeof cardBlockSchema>
+export type FieldItem = z.infer<typeof fieldItemSchema>
+export type FieldsBlock = z.infer<typeof fieldsBlockSchema>
 export type ImageBlock = z.infer<typeof imageBlockSchema>
 export type DeckBlock = z.infer<typeof deckBlockSchema>
 export type DeckSlide = z.infer<typeof deckSlideSchema>

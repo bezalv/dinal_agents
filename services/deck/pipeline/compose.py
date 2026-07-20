@@ -24,7 +24,7 @@ import jsonschema
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import get_api_key, get_model, get_base_url  # noqa: E402
-from verbatim import verbatim_diff  # noqa: E402
+from verbatim import verbatim_diff, collect_author_text  # noqa: E402
 
 # base_url Polza — как в CC-03 (проверен живым GET /models в той сессии).
 DEFAULT_BASE_URL = "https://polza.ai/api/v1"
@@ -201,6 +201,104 @@ def compose(text, photos=None, mode="live", prior_error=None, model=None,
         messages.append({"role": "user", "content":
             f"{problem}\n\nВерни ТОЛЬКО исправленный JSON по схеме, без markdown-ограждений "
             f"и пояснений. Сохрани все слова сотрудника дословно."})
+
+
+def _recompose_user_message(slide_spec, error, deck_context, index, total):
+    parts = [
+        f"Пересобери слайд {index}/{total}. Движок ОТВЕРГ твою прошлую раскладку — "
+        f"нарушен дизайн-код:\n" + error,
+        "Устрани причину, НЕ переписывая слова, в таком ПОРЯДКЕ:\n"
+        "1) СНАЧАЛА компактнее на ОДНОМ слайде: служебные поля (Цель/Продукт/Проверка) собери "
+        "в блок `fields` (метка+текст) вместо абзацев/карточек, понизь роль крупного заголовка "
+        "(hero→display→h1→h2), добавь воздух. Малый перелёт лечится здесь, без разбивки.\n"
+        "2) Если контента честно на два слайда — раздели ОСМЫСЛЕННО 50/50 (например «что+цель» / "
+        "«продукт+проверка»), повтори заголовок-якорь, обе половины самодостаточны.\n"
+        "3) НЕ оставляй сироту: одинокая «Проверка»/хвост на почти пустом слайде — это осколок, "
+        "движок его тоже отвергнет. Остальные слайды колоды не трогаются.",
+    ]
+    if deck_context:
+        parts.append("Контекст колоды (держи единый ритм, не выпадай из стиля):\n" + deck_context)
+    parts.append(
+        "Верни ТОЛЬКО JSON, без markdown: ЛИБО один слайд-объект {bg, anchor, blocks}, "
+        "ЛИБО массив из ДВУХ слайдов [{...}, {...}], если разбиваешь. Тот же ДОСЛОВНЫЙ текст "
+        "сотрудника целиком (при разбивке — распредели по двум слайдам, ничего не потеряв).\n"
+        "Текущий слайд:\n" + json.dumps(slide_spec, ensure_ascii=False)
+    )
+    return "\n\n".join(parts)
+
+
+def _slide_schema_errors(validator, slides):
+    return sorted(validator.iter_errors({"slides": slides}), key=lambda e: list(e.path))
+
+
+def _as_slide_list(parsed):
+    """Ответ пересборки -> список слайдов. Принимаем объект, массив или обёртку {slides:[...]}."""
+    if isinstance(parsed, dict):
+        if "slides" in parsed:
+            return list(parsed["slides"])
+        return [parsed]
+    if isinstance(parsed, list):
+        return parsed
+    raise ValueError("ожидался слайд-объект или массив слайдов")
+
+
+def recompose_slide(slide_spec, error, deck_context="", index=1, total=1, mode="live",
+                    model=None, usage_out=None, verbose=False):
+    """Пересобрать упавший слайд, сохранив его дословный текст. Возвращает СПИСОК из 1–2 слайдов.
+
+    Причина провала (`error` — ошибка Canvas) уходит модели в контекст. Плотный слайд, не
+    влезающий в дизайн-код при любой раскладке, модель может РАЗБИТЬ на два — тогда список из
+    двух слайдов, и `build_deck` вклеит их на место (соседи целы). Проверяем схему и дословность
+    ОБЪЕДИНЁННОГО текста возвращённых слайдов (слова автора этого слайда не теряются). 2 попытки.
+    """
+    client = _client()
+    model = _pick_model(model)
+    schema = load_schema()
+    validator = jsonschema.Draft202012Validator(schema)
+    system = build_system(schema)
+    author_text = collect_author_text({"slides": [slide_spec]})
+
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": _recompose_user_message(slide_spec, error, deck_context, index, total)},
+    ]
+
+    valid_slides = None
+    for attempt in (1, 2):
+        resp = client.chat.completions.create(model=model, messages=messages, temperature=0)
+        if usage_out is not None:
+            _accumulate_usage(usage_out, resp)
+        content = resp.choices[0].message.content
+
+        problem = None
+        slides = None
+        try:
+            slides = _as_slide_list(_extract_json(content))
+        except (json.JSONDecodeError, ValueError, KeyError, IndexError) as e:
+            problem = f"Ответ не разобрался как слайд(ы): {e}"
+
+        if slides is not None:
+            errors = _slide_schema_errors(validator, slides)
+            if errors:
+                err_text = "\n".join(f"- {list(e.path)}: {e.message}" for e in errors[:12])
+                problem = f"JSON слайда(ов) не соответствует схеме:\n{err_text}"
+            else:
+                valid_slides = slides
+                missing, _ = verbatim_diff(author_text, {"slides": slides})
+                if not missing:
+                    return slides
+                problem = ("Нарушена ДОСЛОВНОСТЬ — верни пропавшие слова автора: "
+                           + ", ".join(f"{w}×{c}" for w, c in list(missing.items())[:20]))
+
+        if attempt == 2:
+            if valid_slides is not None:
+                return valid_slides
+            raise RuntimeError(f"Пересборка слайда вернула невалидный JSON дважды.\n{problem}")
+
+        messages.append({"role": "assistant", "content": content})
+        messages.append({"role": "user", "content":
+            f"{problem}\n\nВерни ТОЛЬКО исправленный JSON (слайд или массив 1–2 слайдов), "
+            f"дословно сохранив текст."})
 
 
 if __name__ == "__main__":
