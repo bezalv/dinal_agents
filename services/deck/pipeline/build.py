@@ -19,9 +19,10 @@ from .compose import compose, plan_outline, recompose_slide
 from .numfmt import format_numbers_in_slides, format_numbers_in_spec
 from .repair import RepairFailed, repair_slide
 
-# Жёсткий лимит попыток на ОДИН слайд. Больше — значит контент этого слайда объективно
-# не ложится в дизайн-код; честнее упасть, чем крутить бесконечно.
-PER_SLIDE_ATTEMPTS = 3
+# Лимит ДОРОГИХ LLM-пересборок на ОДИН слайд перед детерминированным ремонтом (CC-08).
+# Ремонт — надёжный бесплатный бэкап, поэтому 3 платные попытки избыточны: 2 «умных» захода
+# LLM, дальше чинит движок. Урезано с 3 после стоимостной регрессии (recompose жёг токены).
+PER_SLIDE_ATTEMPTS = 2
 
 
 class DeckBuildError(Exception):

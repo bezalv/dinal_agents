@@ -50,3 +50,41 @@ def test_uniform_number_scale_is_clean():
 def test_clean_deck_has_no_warnings():
     spec = {"slides": [_slide("dark", _num("hero")), _slide("light"), _slide("dark")]}
     assert deck_warnings(spec) == []
+
+
+# ------------------------------------------- вертикальный баланс (CC-09, правка Сани)
+
+def test_top_heavy_slide_warns_about_empty_bottom():
+    # ≥3 блоков, стек занимает малую долю рабочей высоты, fields нет (растяжке нечего тянуть)
+    spec = {"slides": [_slide(
+        "light",
+        {"type": "eyebrow", "text": "РАЗДЕЛ"},
+        {"type": "heading", "role": "h3", "text": "Заголовок"},
+        {"type": "text", "role": "body", "content": "Один короткий абзац."},
+    )]}
+    assert any("высот" in m for m in deck_warnings(spec)), deck_warnings(spec)
+
+
+def test_one_thought_slide_is_not_flagged():
+    # 1-2 блока — легитимная «одна мысль», чек баланса молчит
+    spec = {"slides": [_slide(
+        "dark",
+        {"type": "heading", "role": "display", "text": "Проверки бинарны"},
+        {"type": "text", "role": "lead", "content": "Критерий отвечает да или нет"},
+    )]}
+    assert not any("высот" in m for m in deck_warnings(spec))
+
+
+def test_fields_slide_not_flagged_engine_stretch_fills_bottom():
+    # слайд с fields не флажится: движок сам растягивает поля вниз (2b в _render_slide)
+    spec = {"slides": [_slide(
+        "light",
+        {"type": "heading", "role": "h2", "text": "Шаг 1. Боль и цель"},
+        {"type": "text", "role": "body", "content": "Что делаем. Определяем главную проблему."},
+        {"type": "fields", "items": [
+            {"label": "Цель шага", "text": "Получить ясную формулировку."},
+            {"label": "Конечный продукт", "text": "Карта боли составлена."},
+            {"label": "Проверка", "text": "Боль сформулирована одним предложением."},
+        ]},
+    )]}
+    assert not any("высот" in m for m in deck_warnings(spec)), deck_warnings(spec)

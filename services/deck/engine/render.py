@@ -49,9 +49,21 @@ _DEFAULT_ROLE = {
 _PARA_GAP = 10
 _STEP_ROW_GAP = 32
 _CARD_PAD = 24
-# labeled-строки (fields): метка вплотную над текстом, ряды с небольшим воздухом.
-_FIELD_LABEL_GAP = 2
-_FIELD_ROW_GAP = 14
+# labeled-строки (fields) — закон близости: метка ЛИПНЕТ к своему тексту (пара «лейбл→текст»
+# читается как один блок), а РАЗНЫЕ поля разведены крупным воздухом. Иначе три поля идут
+# встык одинаковым ритмом и глаз не видит границ. Большой межблочный зазор ещё и распределяет
+# контент по высоте, убирая нижнюю мёртвую зону на плотных слайдах-шагах (правка Сани).
+_FIELD_LABEL_GAP = 6
+# Базовый интервал между полями — МИНИМУМ (плотный слайд остаётся компактным);
+# на свободных слайдах растяжка (2b в _render_slide) добирает воздух сама.
+_FIELD_ROW_GAP = 28
+# Кегль текста поля: body (20px = 30px в пересчёте на 1080p), НЕ small (16px = 24px —
+# нижняя граница читаемости с экрана). Заодно даёт контраст пары: метка 14 / текст 20.
+_FIELD_TEXT_ROLE = "body"
+# Вертикальное распределение (правка Сани, «низ мёртвый»): остаток высоты рабочей зоны
+# уходит в межполевые интервалы ПОСЛЕДНЕГО fields-блока — поля растягиваются вниз.
+# Потолок добавки на один интервал, чтобы 2 поля на лёгком слайде не разлетались.
+_FIELD_STRETCH_CAP = 72
 
 
 def _is_dark(bg):
@@ -142,7 +154,7 @@ def measure_block(block):
         total = 0.0
         for item in block["items"]:
             total += (measure(item["label"], "eyebrow", w) + _FIELD_LABEL_GAP
-                      + measure(item["text"], "small", w) + _FIELD_ROW_GAP)
+                      + measure(item["text"], _FIELD_TEXT_ROLE, w) + _FIELD_ROW_GAP)
         return total - _FIELD_ROW_GAP if block["items"] else 0.0
     if t == "image":
         # image в потоке (region flow / отсутствует, без bleed) — высота задаётся явно.
@@ -172,7 +184,7 @@ def _draw_text(c, paras, role, x, y, w, color, count_size=True):
     return h
 
 
-def _render_block(c, block, y, bg, photos_dir, missing):
+def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
     t = block["type"]
     x, w = _block_xw(block)
     color = _block_color(block, bg)
@@ -229,15 +241,17 @@ def _render_block(c, block, y, bg, photos_dir, missing):
 
     if t == "fields":
         # Компактные labeled-строки: метка (eyebrow-роль, приглушённая, ВНЕ доминанты)
-        # над текстом (small). Служебные поля подчинены доминанте слайда, не равны ей.
+        # над текстом (_FIELD_TEXT_ROLE). Служебные поля подчинены доминанте слайда, не
+        # равны ей. `extra_field_gap` — добавка вертикального распределения слайда
+        # (остаток высоты растягивает интервалы МЕЖДУ полями, убирая мёртвый низ).
         label_color = resolve_color("muted", bg)
         text_color = resolve_color("body", bg)
         yy = y
         for item in block["items"]:
             lh = _draw_text(c, item["label"], "eyebrow", x, yy, w, label_color, count_size=False)
             yy += lh + _FIELD_LABEL_GAP
-            th = _draw_text(c, item["text"], "small", x, yy, w, text_color)
-            yy += th + _FIELD_ROW_GAP
+            th = _draw_text(c, item["text"], _FIELD_TEXT_ROLE, x, yy, w, text_color)
+            yy += th + _FIELD_ROW_GAP + extra_field_gap
         return
 
     if t == "image":
@@ -315,6 +329,22 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
     gaps = [b.get("gap", 0) for b in flow]
     stack_h = sum(heights) + sum(gaps[:-1]) if flow else 0.0
     work_top, work_bottom = MARGIN, SLIDE_H - MARGIN
+
+    # 2b) вертикальное распределение (правка Сани, «верх плотный — низ мёртвый»):
+    # свободный остаток рабочей зоны уходит в интервалы МЕЖДУ полями последнего
+    # fields-блока — служебные поля растягиваются вниз, а не висят под заголовком
+    # плотной колонной. Потолок _FIELD_STRETCH_CAP держит лёгкие слайды от разлёта.
+    # Держать синхронно с deck_warnings._effective_fill.
+    extra_field_gap = 0.0
+    fields_i = next((i for i in range(len(flow) - 1, -1, -1) if flow[i]["type"] == "fields"), None)
+    if fields_i is not None:
+        n_stretch = len(flow[fields_i]["items"]) - 1
+        leftover = (work_bottom - work_top) - stack_h
+        if n_stretch > 0 and leftover > 0:
+            extra_field_gap = min(_FIELD_STRETCH_CAP, leftover / n_stretch)
+            heights[fields_i] += extra_field_gap * n_stretch
+            stack_h += extra_field_gap * n_stretch
+
     if anchor == "center":
         # НЕ клампим к MARGIN: если стек выше рабочей зоны, стартовый y уходит ВЫШЕ
         # верхнего поля — и _check_bounds роняет сборку по верху (п.1). Молчаливого
@@ -323,8 +353,9 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
     else:
         y = work_top
 
-    for b, h, gap in zip(flow, heights, gaps):
-        _render_block(c, b, y, bg, photos_dir, missing)
+    for i, (b, h, gap) in enumerate(zip(flow, heights, gaps)):
+        _render_block(c, b, y, bg, photos_dir, missing,
+                      extra_field_gap=extra_field_gap if i == fields_i else 0.0)
         y += h + gap
 
     # 3) логотип на первом и последнем слайде (как в прототипе), затем номер слайда
@@ -403,6 +434,30 @@ def deck_warnings(spec):
             f"Крупные цифры смешивают размеры {sorted(number_roles)} — методология просит "
             "единую шкалу. Свести к одному размеру, если нет явной иерархии."
         )
+
+    # 3) Вертикальный баланс (правка Сани): «верх плотный — низ мёртвый» проходит чеки
+    #    воздуха (они меряют СКОЛЬКО пустоты, не ГДЕ). Ловим слайды, где плотный стек
+    #    (≥3 блоков) занимает меньше ~55% рабочей высоты — с учётом fields-растяжки
+    #    (держать синхронно с _render_slide 2b). «Одна мысль» (1-2 блока) — легитимна.
+    work_h = SLIDE_H - 2 * MARGIN
+    for idx, s in enumerate(slides, 1):
+        flow = [b for b in s.get("blocks", []) if not _is_out_of_flow(b)]
+        if len(flow) < 3:
+            continue
+        heights = [measure_block(b) for b in flow]
+        gaps = [b.get("gap", 0) for b in flow]
+        stack = sum(heights) + sum(gaps[:-1])
+        fields_i = next((i for i in range(len(flow) - 1, -1, -1) if flow[i]["type"] == "fields"), None)
+        if fields_i is not None:
+            n_stretch = len(flow[fields_i]["items"]) - 1
+            leftover = work_h - stack
+            if n_stretch > 0 and leftover > 0:
+                stack += min(_FIELD_STRETCH_CAP, leftover / n_stretch) * n_stretch
+        if stack < 0.55 * work_h:
+            warnings.append(
+                f"Слайд {idx}: контент занимает {stack / work_h:.0%} рабочей высоты — низ "
+                "пустует. Распределить блоки по высоте или отдать мысль крупнее."
+            )
     return warnings
 
 
