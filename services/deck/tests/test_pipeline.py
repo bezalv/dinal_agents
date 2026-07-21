@@ -191,14 +191,43 @@ def test_build_deck_all_valid_no_recompose(monkeypatch, tmp_path):
     assert not called, "валидная колода не должна дёргать пересборку"
 
 
+_OVERLOADED_LIST = {"bg": "light", "anchor": "top", "blocks": [
+    {"type": "heading", "role": "h1", "text": "Сквозные правила метода", "gap": 40},
+    {"type": "text", "role": "body", "content": "Поверх шагов действуют правила:", "gap": 24},
+    {"type": "list", "role": "body", "items": [
+        "Источник правды — прямое свидетельство, а не пересказ из чьего-то изложения как бывает обычно в жизни.",
+        "Сначала как есть, потом как должно быть, и только затем проектируем целевой рабочий процесс шаг за шагом.",
+        "Сквозная связь: каждое требование вытекает из боли, каждая задача из требования, каждая проверка из задачи.",
+        "Проверки бинарны, критерий приёмки отвечает да или нет без пространных обсуждений промежуточного итога.",
+        "Единичный пример не опровергает правило о поведении подавляющего большинства реальных случаев на практике.",
+        "Два слоя: агент закрывает механику процесса, а культуру и последствия закрывает отдельное руководство.",
+    ]},
+]}
+
+
 def test_build_deck_fails_with_slide_id_after_attempts(monkeypatch, tmp_path):
     deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED), _valid_slide("Три")]}
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
     monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
-    # пересборка возвращает всё тот же перегруженный слайд — не ложится никогда
+    # пересборка возвращает всё тот же перегруженный слайд; ремонт (CC-08) тоже не разобьёт
+    # неразбиваемый заголовочный перегруз без списков -> честный DeckBuildError.
     monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [dict(_OVERLOADED)])
     with pytest.raises(build_mod.DeckBuildError, match="слайд 2"):
         build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
+
+
+def test_build_deck_repairs_when_recompose_exhausted(monkeypatch, tmp_path):
+    # CC-08: recompose (LLM) не дожал перегруженный СПИСОК за N попыток -> детерминированный
+    # ремонт разбивает его на два, сборка ЗАВЕРШАЕТСЯ без DeckBuildError.
+    deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED_LIST), _valid_slide("Три")]}
+    monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
+    # LLM-пересборка бесполезна (возвращает тот же перегруз). Без ремонта здесь был бы
+    # DeckBuildError; с ремонтом (CC-08) сборка ЗАВЕРШАЕТСЯ (компактизацией или разбивкой).
+    monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [dict(_OVERLOADED_LIST)])
+    result = build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
+    assert result["slides"] >= 3, "ремонт довёл сборку до конца без DeckBuildError"
+    assert (tmp_path / "d.pptx").is_file()
 
 
 # --------------------------------------------- двухфазность (CC-07): план -> вёрстка

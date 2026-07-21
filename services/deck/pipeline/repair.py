@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+Детерминированный last-resort ремонт раскладки слайда (CC-07).
+
+LLM-recompose (умный, но вероятностный) иногда не дожимает плотный слайд за N попыток —
+и раньше это роняло всю сборку. Здесь ДЕТЕРМИНИРОВАННЫЙ бэкап, который build_deck зовёт,
+когда recompose исчерпан: гарантированно приводит слайд в дизайн-код БЕЗ новых вызовов LLM
+и БЕЗ потери слов автора. Две стратегии по возрастанию силы:
+
+  1) КОМПАКТИЗАЦИЯ — понизить роль крупного заголовка (hero→…→h3), число hero→display,
+     ужать gaps. Лечит малый перелёт и нехватку воздуха, не трогая текст.
+  2) РАЗБИВКА — если контента честно на два слайда, разбить самый «многоэлементный» блок
+     (list/steps/fields/card/абзацы text) ~50/50 на ДВА слайда, повторив заголовок-якорь.
+     Слова автора целиком сохраняются (элементы распределяются, не удаляются).
+
+Каждый кандидат ПРОВЕРЯЕТСЯ движком (validate_slide) — возвращаем только то, что реально
+проходит все проверки (перелёт/воздух/доминанта/акценты/осколок). Если ни компактизация,
+ни разбивка не помогли — честный DeckBuildError (слайд объективно не ложится).
+"""
+import copy
+
+from engine.brand import CompositionError
+from engine.render import validate_slide
+
+
+# Порядок ролей заголовка от крупного к мелкому — для понижения.
+_HROLE_ORDER = ["hero", "display", "h1", "h2", "h3"]
+# Блоки-контейнеры и ключ их элементов — что можно разбить между слайдами.
+_ITEM_KEYS = {"list": "items", "steps": "items", "fields": "items", "card": "paras"}
+
+
+class RepairFailed(Exception):
+    """Детерминированный ремонт не смог разложить слайд в дизайн-код."""
+
+
+def _fits(slide, index, total, photos_dir):
+    try:
+        validate_slide(slide, index, total, photos_dir)
+        return True
+    except CompositionError:
+        return False
+
+
+def _lower(block, steps):
+    """Понизить роль заголовка/числа на `steps` ступеней (мутирует блок)."""
+    if block.get("type") == "heading" and block.get("role") in _HROLE_ORDER:
+        i = min(len(_HROLE_ORDER) - 1, _HROLE_ORDER.index(block["role"]) + steps)
+        block["role"] = _HROLE_ORDER[i]
+    if block.get("type") == "number" and block.get("role") == "hero" and steps >= 2:
+        block["role"] = "display"
+
+
+def _compaction_variants(slide):
+    """От слабой к сильной компактизации: as-is, затем понижение ролей + ужатие gaps."""
+    yield slide
+    for steps, gapcap in ((1, 24), (2, 16), (3, 12)):
+        v = copy.deepcopy(slide)
+        for b in v["blocks"]:
+            _lower(b, steps)
+            if "gap" in b:
+                b["gap"] = min(b["gap"], gapcap)
+        yield v
+
+
+def _items_of(block):
+    if block["type"] in _ITEM_KEYS:
+        return block.get(_ITEM_KEYS[block["type"]], [])
+    if block["type"] == "text" and isinstance(block.get("content"), list):
+        return block["content"]
+    return []
+
+
+def _set_items(block, items):
+    if block["type"] in _ITEM_KEYS:
+        block[_ITEM_KEYS[block["type"]]] = items
+    else:  # text с list-content
+        block["content"] = items
+
+
+def _split_in_two(slide):
+    """Разбить слайд на два по самому многоэлементному блоку. Возвращает (a, b) или None.
+
+    Заголовок и кикер повторяются на обеих половинах (якорь). Блоки ДО контейнера
+    остаются на первой половине, ПОСЛЕ — на второй. Слова автора не теряются.
+    """
+    blocks = slide["blocks"]
+    splittable = [(i, b) for i, b in enumerate(blocks) if len(_items_of(b)) >= 2]
+    if not splittable:
+        return None
+    idx, block = max(splittable, key=lambda ib: len(_items_of(ib[1])))
+    items = _items_of(block)
+    mid = (len(items) + 1) // 2  # первая половина крупнее при нечёте
+
+    anchor = [copy.deepcopy(b) for b in blocks if b["type"] in ("eyebrow", "heading")]
+
+    a = copy.deepcopy(slide)
+    a["blocks"] = blocks[:idx + 1]  # блоки до контейнера включительно
+    a = copy.deepcopy(a)
+    _set_items(a["blocks"][idx], items[:mid])
+
+    # вторая половина: якорь + контейнер со второй половиной элементов + хвостовые блоки
+    tail_block = copy.deepcopy(block)
+    _set_items(tail_block, items[mid:])
+    b = {"bg": slide["bg"], "anchor": slide["anchor"],
+         "blocks": anchor + [tail_block] + [copy.deepcopy(x) for x in blocks[idx + 1:]]}
+    return a, b
+
+
+def repair_slide(slide, index, total, photos_dir):
+    """Детерминированно привести слайд в дизайн-код. Возвращает СПИСОК из 1–2 слайдов.
+
+    Сначала пробует компактизацию (1 слайд), затем разбивку (2 слайда). Каждый кандидат
+    проверяется движком; возвращаем первый проходящий. Не проходит ничего — RepairFailed.
+    """
+    # 1) компактизация — один слайд
+    for variant in _compaction_variants(slide):
+        if _fits(variant, index, total, photos_dir):
+            return [variant]
+
+    # 2) разбивка на два (total вырастет на 1 — валидируем половины при total+1)
+    pair = _split_in_two(slide)
+    if pair:
+        a, b = pair
+        for a2 in _compaction_variants(a):
+            if _fits(a2, index, total + 1, photos_dir):
+                for b2 in _compaction_variants(b):
+                    if _fits(b2, index + 1, total + 1, photos_dir):
+                        return [a2, b2]
+
+    raise RepairFailed(
+        f"слайд {index}/{total}: детерминированный ремонт не смог разложить в дизайн-код "
+        "(ни компактизация, ни разбивка не прошли проверки движка)"
+    )

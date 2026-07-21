@@ -17,6 +17,7 @@ from engine.render import render, validate_slide, validate_spec
 
 from .compose import compose, plan_outline, recompose_slide
 from .numfmt import format_numbers_in_slides, format_numbers_in_spec
+from .repair import RepairFailed, repair_slide
 
 # Жёсткий лимит попыток на ОДИН слайд. Больше — значит контент этого слайда объективно
 # не ложится в дизайн-код; честнее упасть, чем крутить бесконечно.
@@ -82,18 +83,29 @@ def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
     i = 0
     while i < len(slides):
         attempts = 0
+        repaired = False
         while True:
             total = len(slides)
             try:
                 validate_slide(slides[i], i + 1, total, photos_dir)
                 break
             except CompositionError as exc:
-                attempts += 1
                 if attempts >= per_slide_attempts:
-                    raise DeckBuildError(
-                        f"слайд {i + 1}/{total} не удалось разложить в дизайн-код за "
-                        f"{attempts} попыток. Последняя ошибка движка: {exc}"
-                    )
+                    # LLM-recompose исчерпан — ДЕТЕРМИНИРОВАННЫЙ last-resort ремонт (CC-08):
+                    # компактизация (роль заголовка + gaps), при перегрузе — разбивка на 2.
+                    # Слова автора целы (режем/переносим, не переписываем). Гарантирует сборку.
+                    if repaired:
+                        raise DeckBuildError(
+                            f"слайд {i + 1}/{total}: ремонт не разложил в дизайн-код. {exc}"
+                        )
+                    try:
+                        new_slides = repair_slide(slides[i], i + 1, total, photos_dir)
+                    except RepairFailed as rexc:
+                        raise DeckBuildError(str(rexc)) from rexc
+                    slides[i:i + 1] = format_numbers_in_slides(new_slides)
+                    repaired = True
+                    continue  # перепроверить slides[i] (первый отремонтированный) при живом total
+                attempts += 1
                 new_slides = recompose_slide(
                     slides[i], str(exc), _deck_context(slides), i + 1, total,
                     mode=mode, usage_out=usage,
