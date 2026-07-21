@@ -15,7 +15,8 @@ from pathlib import Path
 from engine.brand import CompositionError
 from engine.render import render, validate_slide, validate_spec
 
-from .compose import compose, recompose_slide
+from .compose import compose, plan_outline, recompose_slide
+from .numfmt import format_numbers_in_slides, format_numbers_in_spec
 
 # Жёсткий лимит попыток на ОДИН слайд. Больше — значит контент этого слайда объективно
 # не ложится в дизайн-код; честнее упасть, чем крутить бесконечно.
@@ -57,7 +58,20 @@ def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
     usage копится по всем вызовам Polza (первичный compose + пересборки). `debug_dir` (опц.) —
     куда сдампить base_spec.json/final_spec.json для разбора без повторного платного прогона.
     """
-    spec = compose(cleaned, photos=photo_names, mode=mode, usage_out=usage)
+    # Фаза A (CC-07) — нарратив ДО вёрстки: план заголовков+типов. Деградация: если план
+    # не удался, НЕ теряем весь job — верстаем однофазно (outline=None), как до CC-07.
+    outline = None
+    try:
+        outline = plan_outline(cleaned, mode=mode, usage_out=usage)
+        _dump(debug_dir, "plan.json", outline)
+    except Exception as exc:  # noqa: BLE001 — Фаза A необязательна, деградируем осознанно
+        print(f"[build] Фаза A (план) не удалась, верстаю однофазно: {exc}")
+
+    # Фаза B — вёрстка по плану (или однофазно при outline=None).
+    spec = compose(cleaned, photos=photo_names, mode=mode, usage_out=usage, outline=outline)
+    # Типографика чисел (CC-07) ДО валидации/рендера: движковые чеки видят финальный текст
+    # и его ширину. Цифры вне сверки дословности — страж не задет (см. numfmt / test_numfmt).
+    spec = format_numbers_in_spec(spec)
     _dump(debug_dir, "base_spec.json", spec)  # сохранить ДО валидации — не потерять при падении
     validate_spec(spec)  # схема всей колоды — один раз
     slides = list(spec["slides"])
@@ -84,6 +98,7 @@ def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
                     slides[i], str(exc), _deck_context(slides), i + 1, total,
                     mode=mode, usage_out=usage,
                 )
+                new_slides = format_numbers_in_slides(new_slides)  # та же типографика на пересборке
                 slides[i:i + 1] = new_slides  # вклейка 1–2 слайдов на место упавшего
         i += 1
 

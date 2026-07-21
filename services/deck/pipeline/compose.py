@@ -33,15 +33,25 @@ DEFAULT_MODEL = "anthropic/claude-sonnet-4.5"
 
 _ROOT = Path(__file__).resolve().parent.parent
 _PROMPT_PATH = _ROOT / "compose_system_prompt.md"
+_PLAN_PROMPT_PATH = _ROOT / "plan_system_prompt.md"
 _SCHEMA_PATH = _ROOT / "schema" / "spec.schema.json"
+_OUTLINE_SCHEMA_PATH = _ROOT / "schema" / "outline.schema.json"
 
 
 def load_system_prompt():
     return _PROMPT_PATH.read_text(encoding="utf-8").rstrip()
 
 
+def load_plan_system_prompt():
+    return _PLAN_PROMPT_PATH.read_text(encoding="utf-8").rstrip()
+
+
 def load_schema():
     return json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def load_outline_schema():
+    return json.loads(_OUTLINE_SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
 def build_system(schema):
@@ -52,6 +62,17 @@ def build_system(schema):
         + "\n\n## Контракт (JSON Schema)\n"
         + "Имена полей, обязательность, enum-ы ролей и лимиты — СТРОГО по этой схеме. "
         + "Не придумывай и не переименовывай поля. Возвращай только JSON по ней:\n\n"
+        + "```json\n" + schema_block + "\n```"
+    )
+
+
+def build_plan_system(outline_schema):
+    """Промпт планировщика (Фаза A) + контракт схемы плана."""
+    schema_block = json.dumps(outline_schema, ensure_ascii=False, indent=2)
+    return (
+        load_plan_system_prompt()
+        + "\n\n## Контракт плана (JSON Schema)\n"
+        + "Возвращай только JSON строго по этой схеме, без markdown-ограждений:\n\n"
         + "```json\n" + schema_block + "\n```"
     )
 
@@ -79,8 +100,20 @@ def _extract_json(content):
         raise
 
 
-def _user_message(text, mode, photos, prior_error):
+def _user_message(text, mode, photos, prior_error, outline=None):
     parts = [f"Режим (mode): {mode}"]
+    if outline:
+        # Фаза A уже спроектировала нарратив: заголовки всех слайдов + тип каждого + единый
+        # грамматический стиль. Вёрстка (Фаза B) СЛЕДУЕТ плану: та же последовательность и
+        # заголовки, дословный текст автора раскладывается под них. Заголовки плана —
+        # формулировки тем (навигация), но авторские СЛОВА в содержимом не теряй.
+        plan_block = json.dumps(outline, ensure_ascii=False, indent=2)
+        parts.append(
+            "План колоды (Фаза A) — СЛЕДУЙ ему: та же последовательность слайдов и заголовки, "
+            "тот же грамматический стиль. Разложи дословный текст автора под эти заголовки, "
+            "выбирая раскладку/доминанту/тип блоков под указанный тип слайда:\n"
+            "```json\n" + plan_block + "\n```"
+        )
     if photos:
         names = ", ".join(Path(p).name for p in photos)
         parts.append(f"Приложенные фото (используй ТОЛЬКО эти имена в image.source): {names}")
@@ -133,13 +166,70 @@ def _verbatim_problem(text, spec):
     return "\n".join(parts), bool(missing)
 
 
+def plan_outline(text, mode="live", model=None, usage_out=None, verbose=False):
+    """Фаза A — нарратив ДО вёрстки: план заголовков всех слайдов + тип каждого + стиль.
+
+    Отдельный (дешёвый — короткий вывод) вызов LLM. Возвращает валидный по outline.schema.json
+    dict `{style, slides:[{title,type}]}`. 2 попытки, причина невалида уходит в контекст (как
+    compose). usage_out (если dict) копит usage Polza. Не глушит ошибки — падение ловит
+    вызывающий (build_deck деградирует к однофазному compose)."""
+    if mode not in ("live", "read"):
+        raise ValueError(f"mode должен быть 'live' или 'read', получено: {mode!r}")
+    client = _client()
+    model = _pick_model(model)
+    schema = load_outline_schema()
+    validator = jsonschema.Draft202012Validator(schema)
+    system = build_plan_system(schema)
+
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"Режим (mode): {mode}\n\nТекст сотрудника:\n{text}"},
+    ]
+    if verbose:
+        print(f"[plan] модель={model}, mode={mode}, текст={len(text)} симв")
+
+    for attempt in (1, 2):
+        resp = client.chat.completions.create(model=model, messages=messages, temperature=0)
+        if usage_out is not None:
+            _accumulate_usage(usage_out, resp)
+        content = resp.choices[0].message.content
+
+        problem = None
+        outline = None
+        try:
+            outline = _extract_json(content)
+        except (json.JSONDecodeError, ValueError) as e:
+            problem = f"Ответ не разобрался как JSON: {e}"
+
+        if outline is not None:
+            errors = sorted(validator.iter_errors(outline), key=lambda e: list(e.path))
+            if errors:
+                err_text = "\n".join(f"- {list(e.path)}: {e.message}" for e in errors[:12])
+                problem = f"План не соответствует схеме:\n{err_text}"
+            else:
+                if verbose:
+                    print(f"[plan] OK с попытки {attempt}: {len(outline['slides'])} слайд(ов), "
+                          f"стиль={outline['style']}")
+                return outline
+
+        if attempt == 2:
+            raise RuntimeError(f"Планировщик вернул невалидный JSON дважды.\n{problem}")
+
+        if verbose:
+            print(f"[plan] попытка {attempt}: {problem[:160]} — повтор")
+        messages.append({"role": "assistant", "content": content})
+        messages.append({"role": "user", "content":
+            f"{problem}\n\nВерни ТОЛЬКО исправленный JSON по схеме плана, без пояснений."})
+
+
 def compose(text, photos=None, mode="live", prior_error=None, model=None,
-            usage_out=None, verbose=False):
+            usage_out=None, verbose=False, outline=None):
     """Дословный текст -> валидная спека (dict). 2 попытки; причина провала — в контекст.
 
     prior_error — ошибка Canvas из ПРЕДЫДУЩЕГО рендера (внешний retry в app.py): движок
-    упал на дизайн-коде, композитор должен переразложить. usage_out (если dict) копит
-    usage Polza по всем попыткам."""
+    упал на дизайн-коде, композитор должен переразложить. outline (Фаза A, опц.) — план
+    заголовков/типов, которому вёрстка следует; None — однофазный режим (совместимость).
+    usage_out (если dict) копит usage Polza по всем попыткам."""
     if mode not in ("live", "read"):
         raise ValueError(f"mode должен быть 'live' или 'read', получено: {mode!r}")
     client = _client()
@@ -150,7 +240,7 @@ def compose(text, photos=None, mode="live", prior_error=None, model=None,
 
     messages = [
         {"role": "system", "content": system},
-        {"role": "user", "content": _user_message(text, mode, photos, prior_error)},
+        {"role": "user", "content": _user_message(text, mode, photos, prior_error, outline)},
     ]
     if verbose:
         print(f"[compose] модель={model}, mode={mode}, текст={len(text)} симв, "
@@ -210,10 +300,15 @@ def _recompose_user_message(slide_spec, error, deck_context, index, total):
         "Устрани причину, НЕ переписывая слова, в таком ПОРЯДКЕ:\n"
         "1) СНАЧАЛА компактнее на ОДНОМ слайде: служебные поля (Цель/Продукт/Проверка) собери "
         "в блок `fields` (метка+текст) вместо абзацев/карточек, понизь роль крупного заголовка "
-        "(hero→display→h1→h2), добавь воздух. Малый перелёт лечится здесь, без разбивки.\n"
-        "2) Если контента честно на два слайда — раздели ОСМЫСЛЕННО 50/50 (например «что+цель» / "
+        "(hero→display→h1→h2→h3) и ужми gap перед/после заголовка, добавь воздух. Малый перелёт "
+        "(до ~50px) почти всегда лечится ЗДЕСЬ, ролью заголовка и отступами, без разбивки.\n"
+        "2) Если это ОБЗОРНАЯ КАРТА `steps`: убери отдельный крупный `heading` — название раздела "
+        "перенеси в `eyebrow` (номер шага сам доминанта; заголовок рядом и переполняет слайд, и ломает "
+        "доминанту — 60px против 40px). Если шагов >5 — раздели на ДВЕ карты (1–5 и 6–10), каждая "
+        "`eyebrow` + `steps`.\n"
+        "3) Если контента честно на два слайда — раздели ОСМЫСЛЕННО 50/50 (например «что+цель» / "
         "«продукт+проверка»), повтори заголовок-якорь, обе половины самодостаточны.\n"
-        "3) НЕ оставляй сироту: одинокая «Проверка»/хвост на почти пустом слайде — это осколок, "
+        "4) НЕ оставляй сироту: одинокая «Проверка»/хвост на почти пустом слайде — это осколок, "
         "движок его тоже отвергнет. Остальные слайды колоды не трогаются.",
     ]
     if deck_context:

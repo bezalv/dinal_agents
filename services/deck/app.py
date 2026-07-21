@@ -155,6 +155,8 @@ async def generate(req: Request):
                     "slides": result["slides"],
                     "usage": usage,
                     "missing_photos": result["missing_photos"],
+                    # Мягкие дек-уровневые сигналы методологии (CC-07): для отчёта/лога, не ошибка.
+                    "warnings": result.get("warnings", []),
                 }
             ) + "\n"
         except Exception as exc:  # noqa: BLE001 — любую ошибку отдаём клиенту строкой

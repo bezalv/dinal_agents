@@ -145,6 +145,7 @@ def test_build_deck_per_slide_retry_fixes_only_failing_slide(monkeypatch, tmp_pa
     good1, good3 = _valid_slide("Первый раздел"), _valid_slide("Третий раздел")
     deck = {"slides": [good1, dict(_OVERLOADED), good3]}
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)  # Фаза A вне этого теста
 
     calls = []
 
@@ -172,6 +173,7 @@ def test_build_deck_split_grows_deck(monkeypatch, tmp_path):
     # Пересборка РАЗБИВАЕТ упавший слайд на два — колода растёт, соседи целы.
     deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED), _valid_slide("Три")]}
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
     monkeypatch.setattr(build_mod, "recompose_slide",
                         lambda *a, **k: [_valid_slide("Второй-А"), _valid_slide("Второй-Б")])
     result = build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
@@ -181,6 +183,7 @@ def test_build_deck_split_grows_deck(monkeypatch, tmp_path):
 def test_build_deck_all_valid_no_recompose(monkeypatch, tmp_path):
     deck = {"slides": [_valid_slide("Раз"), _valid_slide("Два")]}
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
     called = []
     monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: called.append(1))
     result = build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
@@ -191,10 +194,93 @@ def test_build_deck_all_valid_no_recompose(monkeypatch, tmp_path):
 def test_build_deck_fails_with_slide_id_after_attempts(monkeypatch, tmp_path):
     deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED), _valid_slide("Три")]}
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
     # пересборка возвращает всё тот же перегруженный слайд — не ложится никогда
     monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [dict(_OVERLOADED)])
     with pytest.raises(build_mod.DeckBuildError, match="слайд 2"):
         build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
+
+
+# --------------------------------------------- двухфазность (CC-07): план -> вёрстка
+
+VALID_OUTLINE = {
+    "style": "nouns",
+    "slides": [
+        {"title": "Устройство шага", "type": "section"},
+        {"title": "Проверки", "type": "text"},
+    ],
+}
+
+
+def test_plan_outline_returns_valid_outline(monkeypatch):
+    client = _patch_client(monkeypatch, [json.dumps(VALID_OUTLINE, ensure_ascii=False)])
+    usage = {}
+    outline = compose_mod.plan_outline(AUTHOR, mode="live", usage_out=usage)
+    assert outline == VALID_OUTLINE
+    assert len(client.chat.completions.calls) == 1
+    assert usage["cost_rub"] == 0.5
+
+
+def test_plan_outline_retries_on_invalid_schema_then_valid(monkeypatch):
+    # 1-я попытка: невалидный тип слайда — схема плана отвергает, уходит в ретрай.
+    bad = {"style": "nouns", "slides": [{"title": "X", "type": "диаграмма"}]}
+    client = _patch_client(
+        monkeypatch,
+        [json.dumps(bad, ensure_ascii=False), json.dumps(VALID_OUTLINE, ensure_ascii=False)],
+    )
+    outline = compose_mod.plan_outline(AUTHOR, mode="live")
+    assert outline == VALID_OUTLINE
+    assert len(client.chat.completions.calls) == 2
+
+
+def test_plan_outline_raises_after_two_invalid(monkeypatch):
+    _patch_client(monkeypatch, ["не json", "снова не json"])
+    with pytest.raises(RuntimeError, match="невалидный JSON дважды"):
+        compose_mod.plan_outline(AUTHOR, mode="live")
+
+
+def test_compose_threads_outline_into_prompt(monkeypatch):
+    client = _patch_client(monkeypatch, [json.dumps(GOOD_SPEC, ensure_ascii=False)])
+    compose_mod.compose(AUTHOR, mode="live", outline=VALID_OUTLINE)
+    user_msg = client.chat.completions.calls[0][-1]["content"]
+    assert "План колоды" in user_msg
+    assert "Устройство шага" in user_msg, "заголовок из плана должен уйти в промпт вёрстки"
+
+
+def test_build_deck_two_phase_plan_precedes_layout(monkeypatch, tmp_path):
+    # План (Фаза A) предшествует вёрстке, его результат уходит в compose, plan.json дампится.
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: VALID_OUTLINE)
+    seen = {}
+
+    def fake_compose(cleaned, photos=None, mode="live", usage_out=None, outline=None, **k):
+        seen["outline"] = outline
+        return {"slides": [_valid_slide("Раз")]}
+
+    monkeypatch.setattr(build_mod, "compose", fake_compose)
+    monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [])
+    build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {},
+                         debug_dir=str(tmp_path))
+    assert seen["outline"] == VALID_OUTLINE, "вёрстка должна получить план Фазы A"
+    assert (tmp_path / "plan.json").is_file(), "план должен сдампиться для инспекции (Acceptance #2)"
+
+
+def test_build_deck_degrades_when_plan_fails(monkeypatch, tmp_path):
+    # Фаза A упала — job не теряется: верстаем однофазно (outline=None).
+    def boom(*a, **k):
+        raise RuntimeError("план не удался")
+
+    monkeypatch.setattr(build_mod, "plan_outline", boom)
+    seen = {}
+
+    def fake_compose(cleaned, photos=None, mode="live", usage_out=None, outline=None, **k):
+        seen["outline"] = outline
+        return {"slides": [_valid_slide("Раз")]}
+
+    monkeypatch.setattr(build_mod, "compose", fake_compose)
+    monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [])
+    result = build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
+    assert seen["outline"] is None, "деградация: вёрстка без плана"
+    assert result["slides"] == 1, "колода всё равно собралась"
 
 
 def test_recompose_slide_preserves_verbatim(monkeypatch):

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dinal.ru/schema/outline.schema.json",
+  "title": "ДИНАЛ — план колоды (Фаза A композитора, CC-07)",
+  "description": "Нарратив ДО вёрстки: последовательность заголовков всех слайдов + тип каждого + единый грамматический стиль заголовков. Заголовки читаются подряд как оглавление книги. Внутренний контракт deck-сервиса (Фаза A -> Фаза B), наружу не выходит.",
+  "type": "object",
+  "required": ["style", "slides"],
+  "additionalProperties": false,
+  "properties": {
+    "style": {
+      "description": "Грамматический стиль ЗАГОЛОВКОВ на всю колоду (один, не смешивать): nouns — короткие тематические существительные («Обзор рынка»); declarative — короткие декларативные («Азия — крупнейший рынок»).",
+      "enum": ["nouns", "declarative"]
+    },
+    "slides": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["title", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "description": "Заголовок слайда — ВВОДИТ слайд как глава книги, НЕ выдаёт кульминацию.",
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "description": "Тип слайда: title (титул) / section (раздел) / number (крупная цифра) / case (кейс) / shot (скриншот-доказательство) / quote (цитата) / table (таблица) / text (текст) / contact (контакт).",
+            "enum": ["title", "section", "number", "case", "shot", "quote", "table", "text", "contact"]
+          }
+        }
+      }
+    }
+  }
+}

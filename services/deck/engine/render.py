@@ -12,6 +12,7 @@
 Картинки на вылет (bleed / region right|full) размещаются ВНЕ потока.
 """
 import json
+from collections import Counter
 from pathlib import Path
 
 import jsonschema
@@ -366,11 +367,51 @@ def validate_slide(slide_spec, index, total, photos_dir=None):
     return missing
 
 
+# Дек-уровневые МЯГКИЕ проверки методологии (CC-07): предупреждают, НЕ роняют сборку.
+# Жёсткие правила дизайн-кода — в Canvas.check() (слайд). Здесь то, что видно только на
+# уровне ВСЕЙ колоды: ритм фонов и единство шкалы крупных цифр. Решение Сани — мягко:
+# сборку не валят, нарратив/ритм ведёт промпт; чек лишь сигналит в отчёт.
+_MAX_BASE_BACKGROUNDS = 2
+
+
+def deck_warnings(spec):
+    """Список advisory-предупреждений по колоде (пусто = всё по методологии). Не роняет."""
+    warnings = []
+    slides = spec.get("slides", [])
+
+    # 1) ≤2 базовых фона + акцент как пунктуация. «Базовый» = встречается на ≥2 слайдах;
+    #    единичный accent/chalk — это разрыв-пунктуация, в счёт основ не идёт.
+    bg_counts = Counter(s.get("bg") for s in slides)
+    base = sorted(bg for bg, n in bg_counts.items() if n >= 2)
+    if len(base) > _MAX_BASE_BACKGROUNDS:
+        warnings.append(
+            f"Фонов-основ {len(base)} ({', '.join(base)}) — методология рекомендует ≤2 базовых "
+            "фона + акцент как пунктуацию. Свести ритм к двум основным."
+        )
+
+    # 2) Единая шкала крупных цифр. numberRole уже ограничен схемой (hero|display), но
+    #    мешать оба размера на колоде без явной иерархии — сигнал. Advisory.
+    number_roles = set()
+    number_count = 0
+    for s in slides:
+        for b in s.get("blocks", []):
+            if b.get("type") == "number":
+                number_count += 1
+                number_roles.add(b.get("role"))
+    if number_count >= 3 and len(number_roles) > 1:
+        warnings.append(
+            f"Крупные цифры смешивают размеры {sorted(number_roles)} — методология просит "
+            "единую шкалу. Свести к одному размеру, если нет явной иерархии."
+        )
+    return warnings
+
+
 def render(spec, out_path, photos_dir=None):
-    """Спека блоков -> .pptx. Возвращает {slides, missing_photos}.
+    """Спека блоков -> .pptx. Возвращает {slides, missing_photos, warnings}.
 
     Любое нарушение дизайн-кода на слайде роняет сборку `CompositionError` с указанием
     правила и величины нарушения — это сигнал композитору переразложить контент.
+    `warnings` — мягкие дек-уровневые сигналы методологии (CC-07), сборку НЕ валят.
     """
     validate_spec(spec)
     photos_dir = photos_dir or "."
@@ -386,4 +427,4 @@ def render(spec, out_path, photos_dir=None):
 
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     prs.save(str(out_path))
-    return {"slides": total, "missing_photos": missing}
+    return {"slides": total, "missing_photos": missing, "warnings": deck_warnings(spec)}
