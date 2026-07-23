@@ -122,6 +122,37 @@ describe('deck contract', () => {
     expect(() => deckBlockSchema.parse({ type: 'fields', items: [{ text: 'нет метки' }] })).toThrow()
   })
 
+  test('parses a shot block (screenshot proof-frame)', () => {
+    expect(
+      deckBlockSchema.parse({
+        type: 'shot',
+        source: 'IMG_2026.png',
+        caption: 'дашборд «Реанимировано» — 1,13 млн ₽',
+        region: 'right',
+        height: 360,
+        col: 6,
+        span: 6,
+      }),
+    ).toBeTruthy()
+  })
+
+  test('parses a shot block with only its required source', () => {
+    expect(deckBlockSchema.parse({ type: 'shot', source: 'снимок.jpg' })).toBeTruthy()
+  })
+
+  test('rejects a shot block without a source', () => {
+    expect(() => deckBlockSchema.parse({ type: 'shot', caption: 'нет источника' })).toThrow()
+  })
+
+  test('rejects a shot region outside the image-region set', () => {
+    expect(() => deckBlockSchema.parse({ type: 'shot', source: 'x.png', region: 'left' })).toThrow()
+  })
+
+  test('rejects a shot block with a color role (frame is always neutral)', () => {
+    // shot has no colorField — рамка нейтральная, не в бренд-цветах; strict schema отвергает.
+    expect(() => deckBlockSchema.parse({ type: 'shot', source: 'x.png', color: 'accent' })).toThrow()
+  })
+
   test.each(['trakt.json', 'sampler.json'])('Zod parses the frozen deck example %s', async (name) => {
     const raw = await Bun.file(new URL(name, specsDir)).json()
     const parsed = deckSpecSchema.parse(raw)

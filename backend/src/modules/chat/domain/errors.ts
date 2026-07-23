@@ -6,6 +6,10 @@ export type ChatFailureKind =
   | 'invalid_attachment'
   | 'input_required'
   | 'deck_unavailable'
+  // CC-06: подтверждение раскладки не применимо (нет паузы предпросмотра / чужое сообщение)
+  | 'layout_not_pending'
+  // CC-06: правка раскладки указывает на несуществующий слайд/картинку
+  | 'invalid_layout_edit'
 
 /**
  * Domain-level chat failure. Carries no HTTP status: the transport layer maps

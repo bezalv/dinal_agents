@@ -1,4 +1,11 @@
-import type { ChatMessageDto, ChatSummaryDto, ChatWithMessagesDto } from '@dinal-agents/contracts'
+import type {
+  AttachmentAnalysis,
+  ChatMessageDto,
+  ChatSummaryDto,
+  ChatWithMessagesDto,
+  LayoutPlacement,
+  LayoutUnplaced,
+} from '@dinal-agents/contracts'
 
 import type { ModelMessage } from '../domain/message'
 
@@ -38,7 +45,8 @@ export type AgentLookup = (slug: string) => ChatAgent | undefined
 
 // --- Deck-service (job agent: presentation generator) ---
 
-export type DeckPhoto = { url: string; filename: string }
+/** `analysis` — кэш vision-разбора из Attachment.analysis (CC-06): deck не платит повторно. */
+export type DeckPhoto = { url: string; filename: string; analysis?: AttachmentAnalysis | null }
 
 export type DeckGenerateInput = {
   document?: { url: string; filename: string }
@@ -58,13 +66,35 @@ export type DeckEvent =
       missingPhotos: string[]
     }
 
+// CC-06: результат /plan — спека с раскладкой скринов + предпросмотр, БЕЗ рендера.
+// spec — непрозрачный JSON (контракт deck-сервиса, backend его только хранит/передаёт).
+export type DeckPlanEvent =
+  | { type: 'stage'; stage: string }
+  | {
+      type: 'planned'
+      spec: unknown
+      placements: LayoutPlacement[]
+      unplaced: LayoutUnplaced[]
+      analyses: Record<string, AttachmentAnalysis>
+      usage: LlmUsage
+    }
+
+export type DeckRenderInput = {
+  spec: unknown
+  photos: DeckPhoto[]
+  mode: 'live' | 'read'
+}
+
 /**
  * Client for the internal deck-service. `generate` streams progress (NDJSON);
  * `openArtifact` returns the produced .pptx bytes as a stream to pipe into S3.
- * Tests inject a fake so they never call the real deck-service.
+ * CC-06: `plan` — компоновка+раскладка скринов без рендера; `renderDeck` — сборка
+ * подтверждённой спеки. Tests inject a fake so they never call the real deck-service.
  */
 export interface DeckClient {
   generate(input: DeckGenerateInput): AsyncIterable<DeckEvent>
+  plan(input: DeckGenerateInput): AsyncIterable<DeckPlanEvent>
+  renderDeck(input: DeckRenderInput): AsyncIterable<DeckEvent>
   openArtifact(artifactId: string): Promise<ReadableStream<Uint8Array>>
 }
 
@@ -111,4 +141,17 @@ export interface ChatRepository {
   getChatAttachmentKeys(userId: string, chatId: string): Promise<{ id: string; storageKey: string }[]>
   /** Startup zombie sweep: mark orphaned in-flight messages failed. Returns count. */
   failInflightMessages(reason: string): Promise<number>
+  // --- CC-06: пауза предпросмотра раскладки ---
+  /** Input-вложения сообщения (для кэша vision и маппинга имя файла -> attachment). */
+  getInputAttachments(messageId: string): Promise<
+    { id: string; filename: string; storageKey: string; contentType: string; analysis: AttachmentAnalysis | null }[]
+  >
+  /** Сохранить vision-разборы вложений (кэш — повторный прогон зрение не платит). */
+  setAttachmentAnalyses(entries: { attachmentId: string; analysis: AttachmentAnalysis }[]): Promise<void>
+  /** Пауза job: статус awaiting_layout + persisted раскладка (переживает рестарт). */
+  pauseAssistantForLayout(messageId: string, pendingLayout: unknown): Promise<ChatMessageDto>
+  /** Раскладка приостановленного сообщения (null — нет паузы). */
+  getPendingLayout(messageId: string): Promise<unknown | null>
+  /** Возобновление после подтверждения: статус streaming, раскладка обновлена. */
+  resumeAssistantFromLayout(messageId: string, pendingLayout: unknown): Promise<ChatMessageDto>
 }

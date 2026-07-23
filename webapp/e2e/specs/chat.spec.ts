@@ -68,3 +68,50 @@ test('presenter builds a deck artifact from text; the download link is live and 
   await page.getByRole('link', { name: 'Chat' }).click()
   await expect(page.getByTestId('artifact-download')).toBeVisible()
 })
+
+// CC-06: скрин → пауза предпросмотра → обрыв вкладки не теряет раскладку →
+// подтверждение кнопкой → рендер → живой артефакт.
+test('presenter with a screenshot pauses on layout preview; confirm builds the deck', async ({
+  page,
+  request,
+}) => {
+  await register(page, uniqueEmail('layout-e2e'))
+
+  await page.getByRole('link', { name: 'Chat' }).click()
+  await page.getByTestId('agent-select').selectOption('presenter')
+  await page.getByTestId('new-chat-button').click()
+
+  // Крошечный валидный PNG (1x1): фейковому deck-клиенту контент не важен, но
+  // upload-путь (presign -> PUT в MinIO) проходит по-настоящему.
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  await page.getByTestId('composer-file-input').setInputFiles({
+    name: 'IMG_2026.png',
+    mimeType: 'image/png',
+    buffer: png,
+  })
+  await expect(page.getByTestId('composer-attachments')).toContainText('IMG_2026.png')
+
+  await page.getByTestId('composer-input').fill('Продающий текст с доказательством на 1 132 269 ₽.')
+  await page.getByTestId('composer-send').click()
+
+  // Job встал на паузу предпросмотра: раскладка видна, артефакта ещё нет.
+  await expect(page.getByTestId('layout-preview')).toBeVisible()
+  await expect(page.getByTestId('layout-placement')).toContainText('IMG_2026.png')
+  await expect(page.getByTestId('artifact-download')).toHaveCount(0)
+
+  // Обрыв вкладки: перезагрузка НЕ теряет раскладку (она persisted на backend).
+  await page.reload()
+  await page.getByRole('link', { name: 'Chat' }).click()
+  await expect(page.getByTestId('layout-preview')).toBeVisible()
+
+  // Подтверждение кнопкой -> рендер -> артефакт с живой ссылкой.
+  await page.getByTestId('layout-confirm').click()
+  const download = page.getByTestId('artifact-download')
+  await expect(download).toBeVisible()
+  const href = await download.getAttribute('href')
+  expect(href).toBeTruthy()
+  expect((await request.get(href as string)).status()).toBe(200)
+})

@@ -3,7 +3,10 @@ import { z } from 'zod'
 import { attachmentSchema } from './attachment'
 
 export const messageRoleSchema = z.enum(['user', 'assistant'])
-export const messageStatusSchema = z.enum(['pending', 'streaming', 'completed', 'failed'])
+// `awaiting_layout` (CC-06): presenter-job приостановлен на предпросмотре раскладки —
+// ждёт подтверждения сотрудника (не зомби, не провал). Раскладка сохранена в
+// Message.pendingLayout, обрыв вкладки её не теряет.
+export const messageStatusSchema = z.enum(['pending', 'streaming', 'completed', 'failed', 'awaiting_layout'])
 
 export const chatMessageSchema = z.object({
   id: z.string(),
@@ -69,21 +72,61 @@ export const chatStreamUsageSchema = z.object({
   costRub: z.number().nullable(),
 })
 
+// Размещение картинки на слайде-доказательстве (CC-06 предпросмотр). `slide` — номер
+// слайда; `thesis` — тезис слайда (за что он отвечает); `imageId` — привязанная картинка
+// (может отсутствовать: слайд-кандидат без картинки, куда можно переставить); `matchConfidence`
+// — 0..1, насколько тема/числа картинки совпали с тезисом (лучшая догадка, не отсекаем);
+// `reason` — человекочитаемое «почему сюда».
+export const layoutPlacementSchema = z.object({
+  slide: z.number().int().nonnegative(),
+  thesis: z.string(),
+  imageId: z.string().optional(),
+  matchConfidence: z.number().min(0).max(1),
+  reason: z.string(),
+})
+
+// Картинка, не легшая ни на один слайд (нет подходящего тезиса / битый файл).
+export const layoutUnplacedSchema = z.object({
+  imageId: z.string(),
+  filename: z.string(),
+  reason: z.string(),
+})
+
 // Server-sent events streamed from POST /api/chats/:id/messages (and its retry).
 // The client and server MUST parse the same shape.
 // - token: chat agent text chunk.
 // - stage: job agent progress step (извлекаю → компоную → собираю).
 // - notice: non-fatal warning (e.g. which photos were not matched by name).
+// - layout_preview: job agent пауза (CC-06) — раскладка скринов по слайдам на подтверждение.
 // - artifact: a produced file (job agent) with a short-lived download URL.
 // - done: terminal success (carries usage). error: terminal failure.
 export const chatStreamEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('token'), text: z.string() }),
   z.object({ type: z.literal('stage'), stage: z.string(), label: z.string() }),
   z.object({ type: z.literal('notice'), message: z.string() }),
+  z.object({
+    type: z.literal('layout_preview'),
+    placements: z.array(layoutPlacementSchema),
+    unplaced: z.array(layoutUnplacedSchema),
+  }),
   z.object({ type: z.literal('artifact'), attachment: attachmentSchema, downloadUrl: z.string() }),
   z.object({ type: z.literal('done'), messageId: z.string(), usage: chatStreamUsageSchema }),
   z.object({ type: z.literal('error'), message: z.string() }),
 ])
+
+// Ответ сотрудника на предпросмотр раскладки (CC-06). `confirm: true` — собрать колоду;
+// `reassignments` — переставить картинку на другой слайд; `remove` — убрать картинку из раскладки.
+// Отдельный эндпоинт (не парсим свободный текст чата) — POST .../messages/:mid/confirm-layout.
+export const layoutReassignmentSchema = z.object({
+  imageId: z.string(),
+  slide: z.number().int().nonnegative(),
+})
+
+export const confirmLayoutRequestSchema = z.object({
+  confirm: z.literal(true),
+  reassignments: z.array(layoutReassignmentSchema).optional(),
+  remove: z.array(z.string()).optional(),
+})
 
 export type MessageRole = z.infer<typeof messageRoleSchema>
 export type MessageStatus = z.infer<typeof messageStatusSchema>
@@ -98,3 +141,7 @@ export type SendMessageAttachment = z.infer<typeof sendMessageAttachmentSchema>
 export type SendMessageRequest = z.infer<typeof sendMessageRequestSchema>
 export type ChatStreamUsage = z.infer<typeof chatStreamUsageSchema>
 export type ChatStreamEvent = z.infer<typeof chatStreamEventSchema>
+export type LayoutPlacement = z.infer<typeof layoutPlacementSchema>
+export type LayoutUnplaced = z.infer<typeof layoutUnplacedSchema>
+export type LayoutReassignment = z.infer<typeof layoutReassignmentSchema>
+export type ConfirmLayoutRequest = z.infer<typeof confirmLayoutRequestSchema>

@@ -100,8 +100,40 @@ def _extract_json(content):
         raise
 
 
-def _user_message(text, mode, photos, prior_error, outline=None):
+def _format_shot_analyses(shot_analyses):
+    lines = []
+    for name, a in shot_analyses.items():
+        if not a or a.get("kind") == "unrecognized":
+            continue  # нераспознанные скрины композитору не предлагаем — уйдут в unplaced
+        nums = ", ".join(a.get("numbers", [])) or "числа не различимы"
+        lines.append(f"- {name}: [{a.get('kind')}] {a.get('topic', '')} · числа: {nums}")
+    return "\n".join(lines)
+
+
+def _user_message(text, mode, photos, prior_error, outline=None, shot_analyses=None):
     parts = [f"Режим (mode): {mode}"]
+    if shot_analyses:
+        described = _format_shot_analyses(shot_analyses)
+        if described:
+            # CC-06: скрины описаны ЗРЕНИЕМ (имена файлов мусорные — матчить только по
+            # содержимому разбора). Композитор ставит их на слайды-доказательства.
+            parts.append(
+                "Приложенные СКРИНШОТЫ-доказательства (разобраны зрением; имена файлов "
+                "бессмысленны — выбирай ТОЛЬКО по теме/числам разбора):\n" + described + "\n\n"
+                "Правила размещения:\n"
+                "- Каждому слайду, чей тезис ДОКАЗЫВАЕТСЯ скрином (совпадает тема или число), "
+                "поставь блок `shot` с region:\"right\" (текст слайда слева, span 5-6) и "
+                "`source` = ТОЧНОЕ имя файла из списка.\n"
+                "- Имена файлов — ЛЮБОЙ мусор (таймстампы, кириллица, случайные символы), "
+                "смысла в них НЕТ. Копируй имя ПОСИМВОЛЬНО из списка выше. НИКОГДА не "
+                "придумывай имя «по образцу» других файлов — несуществующее имя = потерянный скрин.\n"
+                "- Одна картинка — максимум на ОДИН слайд. Не дублируй.\n"
+                "- Идеального совпадения нет — ставь наиболее близкую (лучшая догадка), но "
+                "НЕ выдумывай связь для скринов, которым честно нет места: их просто не вставляй.\n"
+                "- `caption` — короткая подпись-навигация («скриншот: дашборд “Реанимировано”»), "
+                "сочиняется тобой как eyebrow.\n"
+                "- Текст слайда при этом дословный; скрин — вставка-пруф, не замена слов."
+            )
     if outline:
         # Фаза A уже спроектировала нарратив: заголовки всех слайдов + тип каждого + единый
         # грамматический стиль. Вёрстка (Фаза B) СЛЕДУЕТ плану: та же последовательность и
@@ -223,12 +255,14 @@ def plan_outline(text, mode="live", model=None, usage_out=None, verbose=False):
 
 
 def compose(text, photos=None, mode="live", prior_error=None, model=None,
-            usage_out=None, verbose=False, outline=None):
+            usage_out=None, verbose=False, outline=None, shot_analyses=None):
     """Дословный текст -> валидная спека (dict). 2 попытки; причина провала — в контекст.
 
     prior_error — ошибка Canvas из ПРЕДЫДУЩЕГО рендера (внешний retry в app.py): движок
     упал на дизайн-коде, композитор должен переразложить. outline (Фаза A, опц.) — план
     заголовков/типов, которому вёрстка следует; None — однофазный режим (совместимость).
+    shot_analyses (CC-06, опц.) — {имя_файла: analysis} vision-разборов скринов: композитор
+    ставит их на слайды-доказательства блоками `shot` (по содержимому, не по имени).
     usage_out (если dict) копит usage Polza по всем попыткам."""
     if mode not in ("live", "read"):
         raise ValueError(f"mode должен быть 'live' или 'read', получено: {mode!r}")
@@ -240,7 +274,8 @@ def compose(text, photos=None, mode="live", prior_error=None, model=None,
 
     messages = [
         {"role": "system", "content": system},
-        {"role": "user", "content": _user_message(text, mode, photos, prior_error, outline)},
+        {"role": "user", "content": _user_message(text, mode, photos, prior_error, outline,
+                                                  shot_analyses)},
     ]
     if verbose:
         print(f"[compose] модель={model}, mode={mode}, текст={len(text)} симв, "

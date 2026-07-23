@@ -7,6 +7,7 @@ import { Typography } from '@/components/ui/typography'
 import { ApiRequestError } from '@/platform/api'
 import { ChatSidebar } from './ChatSidebar'
 import { ChatThread } from './ChatThread'
+import { LayoutPreview } from './LayoutPreview'
 import { MessageComposer } from './MessageComposer'
 import { useChatApi } from '../use-chat-api'
 import { useChatStream } from '../use-chat-stream'
@@ -64,6 +65,18 @@ export function ChatPage() {
     if (!running || observedRef.current === running.id) return
     observedRef.current = running.id
     void stream.observe(running.id)
+  }, [messages, stream])
+
+  // CC-06: job на паузе предпросмотра. Раскладка persisted — восстанавливаем её и после
+  // обрыва вкладки, и после settle (optimistic id меняется на настоящий id сообщения).
+  const restoredRef = useRef<string | null>(null)
+  useEffect(() => {
+    const awaiting = messages.find(
+      (message) => message.role === 'assistant' && message.status === 'awaiting_layout',
+    )
+    if (!awaiting || restoredRef.current === awaiting.id) return
+    restoredRef.current = awaiting.id
+    void stream.restoreLayout(awaiting.id)
   }, [messages, stream])
 
   const handleNewChat = async () => {
@@ -124,6 +137,14 @@ export function ChatPage() {
               </Typography>
             </div>
           ))}
+
+          {stream.layoutPreview ? (
+            <LayoutPreview
+              preview={stream.layoutPreview}
+              onConfirm={(messageId, request) => void stream.confirmLayout(messageId, request)}
+              disabled={stream.isStreaming}
+            />
+          ) : null}
 
           <div className="min-h-0 flex-1 overflow-y-auto">
             {!activeChatId ? (

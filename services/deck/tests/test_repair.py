@@ -83,6 +83,33 @@ def test_repair_compacts_heavy_heading_without_splitting():
     assert not missing and not fabricated
 
 
+def test_repair_narrows_text_into_left_column_beside_right_shot():
+    # CC-06: композитор растянул текст на всю ширину под right-рамку — ремонт ужимает
+    # спаны в левую колонку (структурно, слова целы), а не гоняет LLM.
+    # body не понижается компактизацией, а его строка шире левой колонки — без ужатия
+    # спанов текст гарантированно лежит под рамкой (коллизия на ЛЮБОЙ ступени ролей).
+    slide = {
+        "bg": "dark", "anchor": "center", "blocks": [
+            {"type": "eyebrow", "text": "01 · ДАШБОРДЫ", "gap": 16},
+            {"type": "number", "role": "hero", "text": "12 992 031 ₽", "gap": 16},
+            {"type": "text", "role": "body",
+             "content": "Результат для собственника: вы видите утечку в моменте и возвращаете замороженные деньги в работу, а не узнаёте о них в конце квартала"},
+            {"type": "shot", "source": "demo.jpg", "region": "right", "height": 560},
+        ],
+    }
+    from pipeline.verbatim import collect_author_text, verbatim_diff
+    before = collect_author_text({"slides": [slide]})
+    result = repair_slide(slide, 3, 6, str(_ROOT / "tests" / "fixtures" / "photos"))
+    missing, fabricated = verbatim_diff(before, {"slides": result})
+    assert not missing and not fabricated
+    for out in result:
+        for b in out["blocks"]:
+            # number исключён из ужатия: крупная цифра не переносится на строки —
+            # при конфликте её понижает лестница ролей, а не span.
+            if b["type"] not in ("shot", "number"):
+                assert b.get("col", 0) + b.get("span", 12) <= 5, "текст обязан жить в левой колонке"
+
+
 def test_repair_returns_valid_slides_only():
     # что бы ни вернул ремонт — оно проходит движок
     for slide in (_OVERLOADED_LIST, _HEAVY_HEADING):

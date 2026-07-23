@@ -138,6 +138,21 @@ export const imageBlockSchema = z.strictObject({
   ...gridFields,
 })
 
+// Приложенный СКРИНШОТ как вставка-доказательство (CC-06). В отличие от `image`
+// (фон/фото объекта в дизайн-коде), `shot` — чужая картинка (дашборд, CRM) в НЕЙТРАЛЬНОЙ
+// рамке-пруфе: тонкий контур (не бренд-цвет), скрин `contain` внутри, подпись снизу.
+// Дизайн-код держит ТЕКСТ слайда, скрин живёт в своей зоне. `source` — ключ/имя картинки,
+// `caption` — подпись под рамкой, `region` — где рамка (правая зона / на вылет / в потоке),
+// `height` — фикс высоты рамки (px). Цветовой роли нет: рамка всегда нейтральная.
+export const shotBlockSchema = z.strictObject({
+  type: z.literal('shot'),
+  source: z.string().min(1),
+  caption: z.string().optional(),
+  region: imageRegionSchema.optional(),
+  height: z.number().positive().optional(),
+  ...gridFields,
+})
+
 export const deckBlockSchema = z.discriminatedUnion('type', [
   eyebrowBlockSchema,
   headingBlockSchema,
@@ -149,6 +164,7 @@ export const deckBlockSchema = z.discriminatedUnion('type', [
   cardBlockSchema,
   fieldsBlockSchema,
   imageBlockSchema,
+  shotBlockSchema,
 ])
 
 export const deckSlideSchema = z.strictObject({
@@ -182,6 +198,7 @@ export type CardBlock = z.infer<typeof cardBlockSchema>
 export type FieldItem = z.infer<typeof fieldItemSchema>
 export type FieldsBlock = z.infer<typeof fieldsBlockSchema>
 export type ImageBlock = z.infer<typeof imageBlockSchema>
+export type ShotBlock = z.infer<typeof shotBlockSchema>
 export type DeckBlock = z.infer<typeof deckBlockSchema>
 export type DeckSlide = z.infer<typeof deckSlideSchema>
 export type DeckSpec = z.infer<typeof deckSpecSchema>

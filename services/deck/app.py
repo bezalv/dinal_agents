@@ -63,7 +63,10 @@ sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE / "pipeline"))
 from pipeline.extract import extract_text  # noqa: E402
 from pipeline.clean import clean  # noqa: E402
-from pipeline.build import build_deck  # noqa: E402
+from pipeline.build import build_deck, compose_spec, finish_deck  # noqa: E402
+from pipeline.placement import build_placements  # noqa: E402
+from pipeline.vision import classify_image  # noqa: E402
+from engine.render import validate_spec  # noqa: E402
 
 ARTIFACT_DIR = Path(
     os.environ.get("DECK_ARTIFACT_DIR", Path(tempfile.gettempdir()) / "dinal_deck_artifacts")
@@ -160,6 +163,132 @@ async def generate(req: Request):
                 }
             ) + "\n"
         except Exception as exc:  # noqa: BLE001 — любую ошибку отдаём клиенту строкой
+            yield json.dumps({"error": f"{type(exc).__name__}: {exc}"}) + "\n"
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@app.post("/plan")
+async def plan(req: Request):
+    """CC-06 Фаза 3: extract -> vision (по некэшированным скринам) -> compose с раскладкой
+    скринов -> предпросмотр. БЕЗ рендера: спека и раскладка уходят backend'у, сотрудник
+    подтверждает/переставляет, потом backend зовёт /render с подтверждённой спекой.
+
+    photos: [{url, filename, analysis?}] — analysis = кэш из Attachment.analysis (деньги
+    не жжём повторно); нет — vision здесь (один вызов на картинку).
+
+    NDJSON: {"stage": extract|analyze|compose} ... финал
+    {"done": true, "spec", "placements", "unplaced", "analyses", "usage"}.
+    """
+    body = await req.json()
+    mode = body.get("mode", "live")
+    if mode not in ("live", "read"):
+        raise HTTPException(422, "mode должен быть 'live' или 'read'.")
+    document = body.get("document")
+    text = body.get("text")
+    if bool(document) == bool(text):
+        raise HTTPException(422, "Нужно ровно одно из document|text.")
+    photos = body.get("photos") or []
+
+    def stream():
+        work = Path(tempfile.mkdtemp(prefix="dinal_plan_"))
+        try:
+            yield json.dumps({"stage": "extract"}) + "\n"
+            if document:
+                doc_path = work / Path(document["filename"]).name
+                _download(document["url"], doc_path)
+                raw_text = extract_text(str(doc_path))
+            else:
+                raw_text = text
+            cleaned = clean(raw_text)
+
+            usage: dict = {}
+            analyses: dict = {}
+            if photos:
+                yield json.dumps({"stage": "analyze"}) + "\n"
+                for photo in photos:
+                    name = Path(photo["filename"]).name
+                    if photo.get("analysis"):  # кэш backend'а — зрение не дёргаем
+                        analyses[name] = photo["analysis"]
+                        continue
+                    dest = work / name
+                    try:
+                        _download(photo["url"], dest)
+                    except Exception:  # noqa: BLE001 — недокачанный скрин не роняет план
+                        analyses[name] = {"kind": "unrecognized", "topic": "не распознано",
+                                          "numbers": [], "confidence": 0.0}
+                        continue
+                    analyses[name] = classify_image(str(dest), usage_out=usage)
+
+            yield json.dumps({"stage": "compose"}) + "\n"
+            spec = compose_spec(cleaned, [p["filename"] for p in photos], mode, usage,
+                                shot_analyses=analyses or None)
+            placements, unplaced = build_placements(spec, analyses)
+            yield json.dumps({
+                "done": True,
+                "spec": spec,
+                "placements": placements,
+                "unplaced": unplaced,
+                "analyses": analyses,
+                "usage": usage,
+            }, ensure_ascii=False) + "\n"
+        except Exception as exc:  # noqa: BLE001 — любую ошибку отдаём клиенту строкой
+            yield json.dumps({"error": f"{type(exc).__name__}: {exc}"}) + "\n"
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@app.post("/render")
+async def render_confirmed(req: Request):
+    """CC-06 Фаза 3: подтверждённая сотрудником спека (shot-блоки расставлены) -> .pptx.
+
+    Stateless: раскладку хранит backend (Message.pendingLayout), сюда приходит готовая
+    спека + скрины по presigned URL. Послайдовые проверки/пересборка/ремонт — как в
+    build_deck (спека могла перестать влезать после перестановок сотрудника).
+
+    NDJSON: {"stage": "render"} ... {"done": true, artifact_id, byte_size, slides,
+    usage, missing_photos, warnings}.
+    """
+    body = await req.json()
+    mode = body.get("mode", "live")
+    if mode not in ("live", "read"):
+        raise HTTPException(422, "mode должен быть 'live' или 'read'.")
+    spec = body.get("spec")
+    if not spec or not isinstance(spec, dict) or not spec.get("slides"):
+        raise HTTPException(422, "Нужна spec c непустым slides.")
+    try:
+        validate_spec(spec)
+    except ValueError as exc:
+        raise HTTPException(422, f"spec не по контракту: {exc}")
+    photos = body.get("photos") or []
+
+    def stream():
+        work = Path(tempfile.mkdtemp(prefix="dinal_render_"))
+        try:
+            _sweep_artifacts()
+            for photo in photos:
+                name = Path(photo["filename"]).name
+                _download(photo["url"], work / name)
+
+            yield json.dumps({"stage": "render"}) + "\n"
+            usage: dict = {}
+            artifact_id = uuid.uuid4().hex
+            out_pptx = ARTIFACT_DIR / f"{artifact_id}.pptx"
+            result = finish_deck(spec, mode, out_pptx, str(work), usage)
+            yield json.dumps({
+                "done": True,
+                "artifact_id": artifact_id,
+                "byte_size": out_pptx.stat().st_size,
+                "slides": result["slides"],
+                "usage": usage,
+                "missing_photos": result["missing_photos"],
+                "warnings": result.get("warnings", []),
+            }, ensure_ascii=False) + "\n"
+        except Exception as exc:  # noqa: BLE001
             yield json.dumps({"error": f"{type(exc).__name__}: {exc}"}) + "\n"
         finally:
             shutil.rmtree(work, ignore_errors=True)

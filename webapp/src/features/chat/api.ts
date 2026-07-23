@@ -1,17 +1,23 @@
+import { z } from 'zod'
+
 import {
   agentsListResponseSchema,
   apiErrorSchema,
   chatDetailResponseSchema,
   chatsListResponseSchema,
+  confirmLayoutRequestSchema,
   createChatRequestSchema,
   createUploadRequestSchema,
   createUploadResponseSchema,
+  layoutPlacementSchema,
+  layoutUnplacedSchema,
   renameChatRequestSchema,
   sendMessageRequestSchema,
   type AgentsListResponse,
   type ChatDetailResponse,
   type ChatsListResponse,
   type ChatStreamEvent,
+  type ConfirmLayoutRequest,
   type CreateChatRequest,
   type RenameChatRequest,
   type SendMessageAttachment,
@@ -21,6 +27,13 @@ import { ApiRequestError, HttpClient } from '@/platform/api'
 import { readSseStream } from './stream'
 
 const baseUrl = (import.meta.env?.VITE_API_URL ?? 'http://localhost:3000').replace(/\/$/, '')
+
+// CC-06: предпросмотр раскладки приостановленного presenter-job (persisted на backend).
+export const layoutResponseSchema = z.object({
+  placements: z.array(layoutPlacementSchema),
+  unplaced: z.array(layoutUnplacedSchema),
+})
+export type LayoutResponse = z.infer<typeof layoutResponseSchema>
 
 type ChatApiOptions = {
   getAccessToken: () => string | null
@@ -128,6 +141,27 @@ export class ChatApi {
     signal?: AbortSignal,
   ): Promise<void> {
     await this.streamPost(`/api/chats/${chatId}/messages/${messageId}/retry`, undefined, onEvent, signal)
+  }
+
+  /** CC-06: раскладка приостановленного job (восстановление предпросмотра после обрыва). */
+  getLayout(chatId: string, messageId: string): Promise<LayoutResponse> {
+    return this.authorized((token) =>
+      this.http.request(`/api/chats/${chatId}/messages/${messageId}/layout`, layoutResponseSchema, {
+        headers: authHeaders(token),
+      }),
+    )
+  }
+
+  /** CC-06: подтверждение раскладки кнопками — запускает рендер и стримит его события. */
+  async confirmLayout(
+    chatId: string,
+    messageId: string,
+    request: ConfirmLayoutRequest,
+    onEvent: (event: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const body = confirmLayoutRequestSchema.parse(request)
+    await this.streamPost(`/api/chats/${chatId}/messages/${messageId}/confirm-layout`, body, onEvent, signal)
   }
 
   /** Reconnect: observe a still-running job's remaining events (SSE, GET). */

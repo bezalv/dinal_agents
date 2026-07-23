@@ -328,6 +328,13 @@ maybeDescribe('chat API integration', () => {
           missingPhotos: [],
         }
       },
+      // Эти тесты гоняют job без фото — двухфазный путь (CC-06) здесь не используется.
+      async *plan() {
+        throw new Error('plan не используется в этом тесте')
+      },
+      async *renderDeck() {
+        throw new Error('renderDeck не используется в этом тесте')
+      },
       async openArtifact() {
         return new Response(new TextEncoder().encode('PK fake')).body as ReadableStream<Uint8Array>
       },
@@ -438,6 +445,12 @@ maybeDescribe('chat API integration', () => {
           missingPhotos: [],
         }
       },
+      async *plan() {
+        throw new Error('plan не используется в этом тесте')
+      },
+      async *renderDeck() {
+        throw new Error('renderDeck не используется в этом тесте')
+      },
       async openArtifact() {
         return new Response(new TextEncoder().encode('PK fake')).body as ReadableStream<Uint8Array>
       },
@@ -464,5 +477,129 @@ maybeDescribe('chat API integration', () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
     expect(status).toBe('completed')
+  })
+
+  // --- CC-06: пауза предпросмотра раскладки + подтверждение ---
+
+  /** Presign выдаёт валидный ключ attachments/<userId>/… — сам файл фейку не нужен. */
+  async function presignPhotoKey(app: ReturnType<typeof buildApp>, token: string, filename: string) {
+    const response = await app.request('/api/uploads', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ filename, contentType: 'image/png', byteSize: 2048 }),
+    })
+    expect(response.status).toBe(201)
+    return (await response.json()).key as string
+  }
+
+  async function startPausedPresenterJob(app: ReturnType<typeof buildApp>, token: string) {
+    const { chat } = await (await createChat(app, token, 'presenter')).json()
+    const key = await presignPhotoKey(app, token, 'IMG_2026.png')
+    const response = await app.request(`/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        content: 'Продающий текст с доказательством на 1 132 269 ₽.',
+        attachments: [{ key, filename: 'IMG_2026.png', contentType: 'image/png', byteSize: 2048 }],
+      }),
+    })
+    const events = parseSse(await response.text())
+    const reloaded = await (await app.request(`/api/chats/${chat.id}`, { headers: authHeaders(token) })).json()
+    const assistant = reloaded.chat.messages.find((message: { role: string }) => message.role === 'assistant')
+    return { chat, events, assistant }
+  }
+
+  test('presenter job with photos pauses on layout preview, caches vision, survives sweep', async () => {
+    const app = buildApp()
+    const token = await register(app)
+    const { chat, events, assistant } = await startPausedPresenterJob(app, token)
+
+    // стрим закончился предпросмотром, а не done — job на паузе
+    const preview = events.find((event) => event.type === 'layout_preview')
+    expect(preview).toBeDefined()
+    expect((preview as { placements: { imageId: string }[] }).placements[0]?.imageId).toBe('IMG_2026.png')
+    expect(events.some((event) => event.type === 'done')).toBe(false)
+    expect(assistant.status).toBe('awaiting_layout')
+
+    // кэш vision сохранён в Attachment.analysis (повторный прогон зрение не платит)
+    const stored = await prisma.attachment.findFirst({ where: { filename: 'IMG_2026.png' } })
+    expect(stored?.analysis).toMatchObject({ kind: 'dashboard' })
+
+    // «обрыв вкладки»: раскладка восстанавливается отдельным GET (persisted)
+    const layout = await (
+      await app.request(`/api/chats/${chat.id}/messages/${assistant.id}/layout`, { headers: authHeaders(token) })
+    ).json()
+    expect(layout.placements[0]).toMatchObject({ imageId: 'IMG_2026.png', matchConfidence: 0.9 })
+
+    // зомби-sweep НЕ трогает легитимную паузу (пережила бы рестарт backend)
+    const swept = await prisma.message.updateMany({
+      where: { status: { in: ['pending', 'streaming'] } },
+      data: { status: 'failed' },
+    })
+    void swept
+    const still = await prisma.message.findUniqueOrThrow({ where: { id: assistant.id } })
+    expect(still.status).toBe('awaiting_layout')
+  })
+
+  test('confirm-layout applies edits and resumes to a live artifact', async () => {
+    const app = buildApp()
+    const token = await register(app)
+    const { chat, assistant } = await startPausedPresenterJob(app, token)
+
+    const confirm = await app.request(`/api/chats/${chat.id}/messages/${assistant.id}/confirm-layout`, {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ confirm: true, reassignments: [{ imageId: 'IMG_2026.png', slide: 1 }] }),
+    })
+    expect(confirm.status).toBe(200)
+    const events = parseSse(await confirm.text())
+    expect(events.some((event) => event.type === 'stage' && event.stage === 'render')).toBe(true)
+    expect(events.some((event) => event.type === 'artifact')).toBe(true)
+    expect(events.at(-1)?.type).toBe('done')
+
+    const reloaded = await (await app.request(`/api/chats/${chat.id}`, { headers: authHeaders(token) })).json()
+    const finished = reloaded.chat.messages.find((message: { role: string }) => message.role === 'assistant')
+    expect(finished.status).toBe('completed')
+    const artifact = finished.attachments.find((attachment: { kind: string }) => attachment.kind === 'artifact')
+    expect(artifact.downloadUrl.startsWith('http')).toBe(true)
+    expect((await fetch(artifact.downloadUrl)).status).toBe(200)
+
+    // правка сотрудника легла в persisted-спеку: shot переехал на слайд 1
+    const row = await prisma.message.findUniqueOrThrow({ where: { id: assistant.id } })
+    const layout = row.pendingLayout as { spec: { slides: { blocks?: { type?: string; source?: string }[] }[] } }
+    expect(layout.spec.slides[0]?.blocks?.some((b) => b.type === 'shot' && b.source === 'IMG_2026.png')).toBe(true)
+
+    // повторное подтверждение — 409 (раскладка уже не ждёт)
+    const again = await app.request(`/api/chats/${chat.id}/messages/${assistant.id}/confirm-layout`, {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ confirm: true }),
+    })
+    expect(again.status).toBe(409)
+  })
+
+  test('confirm-layout is owner-guarded and photo-less jobs skip the pause', async () => {
+    const app = buildApp()
+    const owner = await register(app)
+    const { chat, assistant } = await startPausedPresenterJob(app, owner)
+
+    const intruder = await register(app)
+    const foreign = await app.request(`/api/chats/${chat.id}/messages/${assistant.id}/confirm-layout`, {
+      method: 'POST',
+      headers: authHeaders(intruder),
+      body: JSON.stringify({ confirm: true }),
+    })
+    expect(foreign.status).toBe(404)
+
+    // job без фото — одношаговый, паузы нет (регрессия CC-03 держится)
+    const { chat: plain } = await (await createChat(app, owner, 'presenter')).json()
+    const response = await app.request(`/api/chats/${plain.id}/messages`, {
+      method: 'POST',
+      headers: authHeaders(owner),
+      body: JSON.stringify({ content: 'текст без скринов' }),
+    })
+    const events = parseSse(await response.text())
+    expect(events.some((event) => event.type === 'layout_preview')).toBe(false)
+    expect(events.at(-1)?.type).toBe('done')
   })
 })

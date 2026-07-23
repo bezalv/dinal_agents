@@ -1,12 +1,17 @@
 import type {
+  AttachmentAnalysis,
   ChatDetailResponse,
   ChatMessageDto,
   ChatStreamEvent,
   ChatSummaryDto,
+  ConfirmLayoutRequest,
+  LayoutPlacement,
+  LayoutUnplaced,
   SendMessageAttachment,
 } from '@dinal-agents/contracts'
 
 import { ChatFailure } from '../domain/errors'
+import { applyLayoutEdits } from '../domain/layout'
 import { buildModelMessages, deriveTitle, type HistoryMessage, type ModelMessage } from '../domain/message'
 import type { JobRegistry } from './job-registry'
 import type {
@@ -17,6 +22,7 @@ import type {
   DeckClient,
   DeckEvent,
   DeckGenerateInput,
+  DeckPlanEvent,
   InputAttachmentInput,
   LlmProvider,
 } from './ports'
@@ -33,12 +39,30 @@ const PHOTO_TYPES = new Set(['image/jpeg', 'image/png'])
 
 const STAGE_LABELS: Record<string, string> = {
   extract: 'Извлекаю текст',
+  analyze: 'Разбираю скриншоты',
   compose: 'Компоную',
   render: 'Собираю колоду',
   finalize: 'Сохраняю колоду',
 }
 
 type DeckDoneEvent = Extract<DeckEvent, { type: 'done' }>
+
+/** Input-фото сообщения: соответствие имени файла вложению + кэш vision-разбора. */
+type PhotoRef = {
+  attachmentId: string
+  filename: string
+  storageKey: string
+  analysis: AttachmentAnalysis | null
+}
+
+/** Persisted-раскладка паузы (Message.pendingLayout). Форма внутренняя, наружу не выходит. */
+type PendingLayout = {
+  spec: unknown
+  placements: LayoutPlacement[]
+  unplaced: LayoutUnplaced[]
+  mode: 'live' | 'read'
+  photos: { attachmentId: string; filename: string; storageKey: string }[]
+}
 
 export type PreparedChat = {
   kind: 'chat'
@@ -52,6 +76,8 @@ export type PreparedJob = {
   assistantMessageId: string
   deckInput: DeckGenerateInput
   ownerId: string
+  /** CC-06: фото-вложения (для кэша vision и маппинга имя -> attachment). */
+  photoRefs: PhotoRef[]
   /** Non-fatal warnings surfaced before generation (e.g. chat text ignored). */
   notices: string[]
 }
@@ -138,9 +164,9 @@ export class ChatService {
 
     if (agent.kind === 'job') {
       const userMessage = this.precedingUserMessage(chat.messages, index)
-      const deckInput = await this.buildDeckInputForRetry(userId, chatId, userMessage)
+      const { deckInput, photoRefs } = await this.buildDeckInputForRetry(userId, chatId, userMessage)
       await this.dependencies.repository.restartAssistantMessage(messageId, agent.model)
-      return { kind: 'job', assistantMessageId: messageId, deckInput, ownerId: userId, notices: [] }
+      return { kind: 'job', assistantMessageId: messageId, deckInput, ownerId: userId, photoRefs, notices: [] }
     }
 
     const history = this.historyForModel(chat.messages.slice(0, index))
@@ -200,9 +226,21 @@ export class ChatService {
     const userMessage = await this.dependencies.repository.appendUserMessage({ chatId, content, title })
     await this.dependencies.repository.addInputAttachments(userMessage.id, [...(document ? [document] : []), ...photos])
 
-    const deckInput = await this.buildDeckInput(attachmentStorage, document, content, photos)
+    // CC-06: id вложений нужны для кэша vision (Attachment.analysis) и маппинга
+    // «имя файла -> вложение» в предпросмотре. Свежее сообщение — кэш ещё пуст.
+    const stored = await this.dependencies.repository.getInputAttachments(userMessage.id)
+    const photoRefs: PhotoRef[] = stored
+      .filter((attachment) => PHOTO_TYPES.has(attachment.contentType))
+      .map((attachment) => ({
+        attachmentId: attachment.id,
+        filename: attachment.filename,
+        storageKey: attachment.storageKey,
+        analysis: attachment.analysis,
+      }))
+
+    const deckInput = await this.buildDeckInput(attachmentStorage, document, content, photoRefs)
     const assistant = await this.dependencies.repository.startAssistantMessage({ chatId, model: agent.model })
-    return { kind: 'job', assistantMessageId: assistant.id, deckInput, ownerId: userId, notices }
+    return { kind: 'job', assistantMessageId: assistant.id, deckInput, ownerId: userId, photoRefs, notices }
   }
 
   /** Stream a chat-agent reply (tied to the request; client abort cancels the model). */
@@ -269,10 +307,13 @@ export class ChatService {
   }
 
   private async runJob(prepared: PreparedJob): Promise<void> {
+    // CC-06: со скринами job двухфазный — план + пауза предпросмотра; без них
+    // прежний одношаговый generate (нечего подтверждать).
+    if (prepared.deckInput.photos.length > 0) return this.runPlanJob(prepared)
     const { assistantMessageId, deckInput, ownerId } = prepared
     const registry = this.dependencies.jobRegistry
     try {
-      const { deckClient, attachmentStorage } = this.requireDeck()
+      const { deckClient } = this.requireDeck()
       let done: DeckDoneEvent | undefined
       for await (const event of deckClient.generate(deckInput)) {
         if (event.type === 'stage') {
@@ -282,44 +323,7 @@ export class ChatService {
         done = event
       }
       if (!done) throw new Error('deck-service не вернул результат')
-      if (done.byteSize > this.dependencies.artifactMaxBytes) {
-        throw new Error('Готовая презентация превышает допустимый размер.')
-      }
-      if (done.missingPhotos.length > 0) {
-        registry.publish(assistantMessageId, {
-          type: 'notice',
-          message: `Не нашлись фото по имени: ${done.missingPhotos.join(', ')}. Колода собрана без них.`,
-        })
-      }
-
-      registry.publish(assistantMessageId, { type: 'stage', stage: 'finalize', label: stageLabel('finalize') })
-      const body = await deckClient.openArtifact(done.artifactId)
-      const { storageKey } = await attachmentStorage.putArtifact({
-        ownerId,
-        filename: 'deck.pptx',
-        contentType: PPTX_CONTENT_TYPE,
-        byteSize: done.byteSize,
-        body,
-      })
-      const message = await this.dependencies.repository.createArtifactAttachment(assistantMessageId, {
-        filename: 'deck.pptx',
-        contentType: PPTX_CONTENT_TYPE,
-        byteSize: done.byteSize,
-        storageKey,
-      })
-      await this.dependencies.repository.completeAssistantMessage(assistantMessageId, {
-        content: `Готово: ${done.slides} слайд(ов).`,
-        promptTokens: done.usage.promptTokens,
-        completionTokens: done.usage.completionTokens,
-        costRub: done.usage.costRub,
-      })
-
-      const artifact = message.attachments.find((attachment) => attachment.kind === 'artifact')
-      if (artifact) {
-        const downloadUrl = await attachmentStorage.presignDownload(storageKey)
-        registry.publish(assistantMessageId, { type: 'artifact', attachment: { ...artifact, downloadUrl }, downloadUrl })
-      }
-      registry.publish(assistantMessageId, { type: 'done', messageId: assistantMessageId, usage: done.usage })
+      await this.finalizeDeckDone(assistantMessageId, ownerId, done)
     } catch (error) {
       const message = jobErrorMessage(error)
       await this.dependencies.repository.failAssistantMessage(assistantMessageId, { content: '', error: message })
@@ -327,6 +331,172 @@ export class ChatService {
     } finally {
       registry.finish(assistantMessageId)
     }
+  }
+
+  /**
+   * CC-06 Фаза A job'а: deck `/plan` -> кэш vision в Attachment.analysis -> пауза
+   * `awaiting_layout` с persisted-раскладкой -> событие `layout_preview`. Прогон
+   * НЕ завершён (сообщение не completed) — ждёт confirm-layout; обрыв вкладки и
+   * рестарт backend раскладку не теряют (она в БД).
+   */
+  private async runPlanJob(prepared: PreparedJob): Promise<void> {
+    const { assistantMessageId, deckInput, photoRefs } = prepared
+    const registry = this.dependencies.jobRegistry
+    try {
+      const { deckClient } = this.requireDeck()
+      let planned: Extract<DeckPlanEvent, { type: 'planned' }> | undefined
+      for await (const event of deckClient.plan(deckInput)) {
+        if (event.type === 'stage') {
+          registry.publish(assistantMessageId, { type: 'stage', stage: event.stage, label: stageLabel(event.stage) })
+          continue
+        }
+        planned = event
+      }
+      if (!planned) throw new Error('deck-service не вернул раскладку')
+
+      // Кэш vision: сохраняем разборы только у вложений, где их ещё не было.
+      const analysisEntries = photoRefs
+        .filter((photo) => !photo.analysis && planned!.analyses[photo.filename])
+        .map((photo) => ({ attachmentId: photo.attachmentId, analysis: planned!.analyses[photo.filename]! }))
+      await this.dependencies.repository.setAttachmentAnalyses(analysisEntries)
+
+      const pendingLayout: PendingLayout = {
+        spec: planned.spec,
+        placements: planned.placements,
+        unplaced: planned.unplaced,
+        mode: deckInput.mode,
+        photos: photoRefs.map((photo) => ({
+          attachmentId: photo.attachmentId,
+          filename: photo.filename,
+          storageKey: photo.storageKey,
+        })),
+      }
+      await this.dependencies.repository.pauseAssistantForLayout(assistantMessageId, pendingLayout)
+      registry.publish(assistantMessageId, {
+        type: 'layout_preview',
+        placements: planned.placements,
+        unplaced: planned.unplaced,
+      })
+    } catch (error) {
+      const message = jobErrorMessage(error)
+      await this.dependencies.repository.failAssistantMessage(assistantMessageId, { content: '', error: message })
+      registry.publish(assistantMessageId, { type: 'error', message })
+    } finally {
+      registry.finish(assistantMessageId)
+    }
+  }
+
+  /** Предпросмотр приостановленной раскладки (для восстановления после обрыва вкладки). */
+  async getLayout(
+    userId: string,
+    chatId: string,
+    messageId: string,
+  ): Promise<{ placements: LayoutPlacement[]; unplaced: LayoutUnplaced[] }> {
+    await this.assertJobMessage(userId, chatId, messageId)
+    const layout = (await this.dependencies.repository.getPendingLayout(messageId)) as PendingLayout | null
+    if (!layout) throw new ChatFailure('layout_not_pending', 'Раскладка не ждёт подтверждения.')
+    return { placements: layout.placements, unplaced: layout.unplaced }
+  }
+
+  /**
+   * Подтверждение раскладки (CC-06): применить правки сотрудника к спеке и запустить
+   * детачнутый рендер. Возвращается сразу после старта — транспорт подписывает клиента
+   * на события через observeJob (как обычный job).
+   */
+  async confirmLayout(
+    userId: string,
+    chatId: string,
+    messageId: string,
+    request: ConfirmLayoutRequest,
+  ): Promise<void> {
+    await this.assertJobMessage(userId, chatId, messageId)
+    const layout = (await this.dependencies.repository.getPendingLayout(messageId)) as PendingLayout | null
+    if (!layout) throw new ChatFailure('layout_not_pending', 'Раскладка не ждёт подтверждения.')
+
+    const spec = applyLayoutEdits(layout.spec, request)
+    await this.dependencies.repository.resumeAssistantFromLayout(messageId, { ...layout, spec })
+
+    this.dependencies.jobRegistry.start(messageId)
+    void this.runRenderJob(messageId, userId, spec, layout)
+  }
+
+  /** CC-06 Фаза B job'а: рендер подтверждённой спеки -> артефакт (как одношаговый job). */
+  private async runRenderJob(
+    assistantMessageId: string,
+    ownerId: string,
+    spec: unknown,
+    layout: PendingLayout,
+  ): Promise<void> {
+    const registry = this.dependencies.jobRegistry
+    try {
+      const { deckClient, attachmentStorage } = this.requireDeck()
+      const photos = await Promise.all(
+        layout.photos.map(async (photo) => ({
+          url: await attachmentStorage.presignDownload(photo.storageKey),
+          filename: photo.filename,
+        })),
+      )
+      let done: DeckDoneEvent | undefined
+      for await (const event of deckClient.renderDeck({ spec, photos, mode: layout.mode })) {
+        if (event.type === 'stage') {
+          registry.publish(assistantMessageId, { type: 'stage', stage: event.stage, label: stageLabel(event.stage) })
+          continue
+        }
+        done = event
+      }
+      if (!done) throw new Error('deck-service не вернул результат')
+      await this.finalizeDeckDone(assistantMessageId, ownerId, done)
+    } catch (error) {
+      const message = jobErrorMessage(error)
+      await this.dependencies.repository.failAssistantMessage(assistantMessageId, { content: '', error: message })
+      registry.publish(assistantMessageId, { type: 'error', message })
+    } finally {
+      registry.finish(assistantMessageId)
+    }
+  }
+
+  /** Общий финал job'а: размер -> notices -> артефакт в S3 -> completed -> события. */
+  private async finalizeDeckDone(assistantMessageId: string, ownerId: string, done: DeckDoneEvent): Promise<void> {
+    const registry = this.dependencies.jobRegistry
+    const { deckClient, attachmentStorage } = this.requireDeck()
+    if (done.byteSize > this.dependencies.artifactMaxBytes) {
+      throw new Error('Готовая презентация превышает допустимый размер.')
+    }
+    if (done.missingPhotos.length > 0) {
+      registry.publish(assistantMessageId, {
+        type: 'notice',
+        message: `Не нашлись фото по имени: ${done.missingPhotos.join(', ')}. Колода собрана без них.`,
+      })
+    }
+
+    registry.publish(assistantMessageId, { type: 'stage', stage: 'finalize', label: stageLabel('finalize') })
+    const body = await deckClient.openArtifact(done.artifactId)
+    const { storageKey } = await attachmentStorage.putArtifact({
+      ownerId,
+      filename: 'deck.pptx',
+      contentType: PPTX_CONTENT_TYPE,
+      byteSize: done.byteSize,
+      body,
+    })
+    const message = await this.dependencies.repository.createArtifactAttachment(assistantMessageId, {
+      filename: 'deck.pptx',
+      contentType: PPTX_CONTENT_TYPE,
+      byteSize: done.byteSize,
+      storageKey,
+    })
+    await this.dependencies.repository.completeAssistantMessage(assistantMessageId, {
+      content: `Готово: ${done.slides} слайд(ов).`,
+      promptTokens: done.usage.promptTokens,
+      completionTokens: done.usage.completionTokens,
+      costRub: done.usage.costRub,
+    })
+
+    const artifact = message.attachments.find((attachment) => attachment.kind === 'artifact')
+    if (artifact) {
+      const downloadUrl = await attachmentStorage.presignDownload(storageKey)
+      registry.publish(assistantMessageId, { type: 'artifact', attachment: { ...artifact, downloadUrl }, downloadUrl })
+    }
+    registry.publish(assistantMessageId, { type: 'done', messageId: assistantMessageId, usage: done.usage })
   }
 
   private classifyAttachments(userId: string, attachments: SendMessageAttachment[]) {
@@ -357,10 +527,15 @@ export class ChatService {
     storage: AttachmentStorage,
     document: InputAttachmentInput | undefined,
     content: string,
-    photos: InputAttachmentInput[],
+    photoRefs: PhotoRef[],
   ): Promise<DeckGenerateInput> {
     const photoInputs = await Promise.all(
-      photos.map(async (photo) => ({ url: await storage.presignDownload(photo.storageKey), filename: photo.filename })),
+      photoRefs.map(async (photo) => ({
+        url: await storage.presignDownload(photo.storageKey),
+        filename: photo.filename,
+        // Кэш vision — deck не платит за зрение повторно (CC-06).
+        analysis: photo.analysis,
+      })),
     )
     if (document) {
       return {
@@ -376,31 +551,32 @@ export class ChatService {
     userId: string,
     chatId: string,
     userMessage: ChatMessageDto,
-  ): Promise<DeckGenerateInput> {
+  ): Promise<{ deckInput: DeckGenerateInput; photoRefs: PhotoRef[] }> {
     const { attachmentStorage } = this.requireDeck()
-    const keys = await this.dependencies.repository.getChatAttachmentKeys(userId, chatId)
-    const keyById = new Map(keys.map((entry) => [entry.id, entry.storageKey]))
-    const inputs = userMessage.attachments.filter((attachment) => attachment.kind === 'input')
-    const documentDto = inputs.find((attachment) => DOCUMENT_TYPES.has(attachment.contentType))
-    const photoDtos = inputs.filter((attachment) => PHOTO_TYPES.has(attachment.contentType))
-
-    const photoInputs = await Promise.all(
-      photoDtos.map(async (photo) => ({
-        url: await attachmentStorage.presignDownload(keyById.get(photo.id) as string),
-        filename: photo.filename,
-      })),
+    const inputs = await this.dependencies.repository.getInputAttachments(userMessage.id)
+    const documentRef = inputs.find((attachment) => DOCUMENT_TYPES.has(attachment.contentType))
+    const photoRefs: PhotoRef[] = inputs
+      .filter((attachment) => PHOTO_TYPES.has(attachment.contentType))
+      .map((attachment) => ({
+        attachmentId: attachment.id,
+        filename: attachment.filename,
+        storageKey: attachment.storageKey,
+        analysis: attachment.analysis,
+      }))
+    const deckInput = await this.buildDeckInput(
+      attachmentStorage,
+      documentRef
+        ? {
+            filename: documentRef.filename,
+            contentType: documentRef.contentType,
+            byteSize: 0,
+            storageKey: documentRef.storageKey,
+          }
+        : undefined,
+      userMessage.content,
+      photoRefs,
     )
-    if (documentDto) {
-      return {
-        document: {
-          url: await attachmentStorage.presignDownload(keyById.get(documentDto.id) as string),
-          filename: documentDto.filename,
-        },
-        photos: photoInputs,
-        mode: 'live',
-      }
-    }
-    return { text: userMessage.content, photos: photoInputs, mode: 'live' }
+    return { deckInput, photoRefs }
   }
 
   private precedingUserMessage(messages: readonly ChatMessageDto[], assistantIndex: number): ChatMessageDto {

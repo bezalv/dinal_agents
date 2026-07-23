@@ -4,6 +4,7 @@ import {
   chatMessageSchema,
   chatStreamEventSchema,
   chatWithMessagesSchema,
+  confirmLayoutRequestSchema,
   createChatRequestSchema,
   renameChatRequestSchema,
   sendMessageRequestSchema,
@@ -48,6 +49,12 @@ describe('chat contracts', () => {
   test('rejects unknown role or status', () => {
     expect(() => chatMessageSchema.parse({ ...assistantMessage, role: 'system' })).toThrow()
     expect(() => chatMessageSchema.parse({ ...assistantMessage, status: 'aborted' })).toThrow()
+  })
+
+  test('accepts the awaiting_layout status (job paused on layout preview)', () => {
+    expect(chatMessageSchema.parse({ ...assistantMessage, status: 'awaiting_layout' }).status).toBe(
+      'awaiting_layout',
+    )
   })
 
   test('parses a chat with messages', () => {
@@ -129,7 +136,53 @@ describe('chat contracts', () => {
     }
     expect(chatStreamEventSchema.parse(artifactEvent)).toEqual(artifactEvent)
 
+    const layoutEvent: ChatStreamEvent = {
+      type: 'layout_preview',
+      placements: [
+        {
+          slide: 6,
+          thesis: 'Отказы · результат',
+          imageId: 'att_dash',
+          matchConfidence: 0.83,
+          reason: 'дашборд «Реанимировано», 1,13 млн — совпало по теме и сумме',
+        },
+        // slide-кандидат без картинки: сотрудник может переставить сюда скрин в предпросмотре
+        { slide: 9, thesis: 'Эффект', matchConfidence: 0, reason: 'слайд-доказательство без привязки' },
+      ],
+      unplaced: [{ imageId: 'att_x', filename: 'снимок.jpg', reason: 'нет подходящего тезиса' }],
+    }
+    expect(chatStreamEventSchema.parse(layoutEvent)).toEqual(layoutEvent)
+
     expect(() => chatStreamEventSchema.parse({ type: 'chunk', text: 'x' })).toThrow()
     expect(() => chatStreamEventSchema.parse({ type: 'token' })).toThrow()
+    // layout_preview must carry both arrays
+    expect(() => chatStreamEventSchema.parse({ type: 'layout_preview', placements: [] })).toThrow()
+    // matchConfidence out of range
+    expect(() =>
+      chatStreamEventSchema.parse({
+        type: 'layout_preview',
+        placements: [{ slide: 1, thesis: 't', matchConfidence: 1.2, reason: 'r' }],
+        unplaced: [],
+      }),
+    ).toThrow()
+  })
+
+  test('parses and validates confirm-layout requests', () => {
+    expect(confirmLayoutRequestSchema.parse({ confirm: true })).toEqual({ confirm: true })
+
+    const withEdits = {
+      confirm: true as const,
+      reassignments: [{ imageId: 'att_x', slide: 8 }],
+      remove: ['att_y'],
+    }
+    expect(confirmLayoutRequestSchema.parse(withEdits)).toEqual(withEdits)
+
+    // confirm must be literally true — no cancel via this endpoint
+    expect(() => confirmLayoutRequestSchema.parse({ confirm: false })).toThrow()
+    expect(() => confirmLayoutRequestSchema.parse({})).toThrow()
+    // a reassignment needs both imageId and a slide
+    expect(() =>
+      confirmLayoutRequestSchema.parse({ confirm: true, reassignments: [{ imageId: 'att_x' }] }),
+    ).toThrow()
   })
 })

@@ -2,6 +2,7 @@ import {
   apiErrorSchema,
   chatDetailResponseSchema,
   chatsListResponseSchema,
+  confirmLayoutRequestSchema,
   createChatRequestSchema,
   renameChatRequestSchema,
   sendMessageRequestSchema,
@@ -120,6 +121,28 @@ export function createChatRoutes({ requireAuth, service }: CreateChatRoutesOptio
       service.prepareRetry(c.var.user.id, c.req.param('id'), c.req.param('messageId')),
     )
     return dispatchStream(c, service, prepared)
+  })
+
+  // CC-06: восстановление предпросмотра после обрыва вкладки — раскладка persisted,
+  // сотрудник вернулся, webapp перечитал её и снова показал кнопки.
+  routes.get('/:id/messages/:messageId/layout', async (c) => {
+    const layout = await executeChat(() =>
+      service.getLayout(c.var.user.id, c.req.param('id'), c.req.param('messageId')),
+    )
+    return c.json(layout, 200)
+  })
+
+  // CC-06: подтверждение раскладки — отдельный эндпоинт с кнопок webapp (свободный текст
+  // чата НЕ парсим). Запускает детачнутый рендер и стримит его события как обычный job.
+  routes.post('/:id/messages/:messageId/confirm-layout', async (c) => {
+    const body = confirmLayoutRequestSchema.parse(await c.req.json())
+    const messageId = c.req.param('messageId')
+    await executeChat(() => service.confirmLayout(c.var.user.id, c.req.param('id'), messageId, body))
+    return streamSSE(c, async (stream) => {
+      for await (const event of service.observeJob(messageId)) {
+        await stream.writeSSE({ data: JSON.stringify(event) })
+      }
+    })
   })
 
   // Reconnect: observe a still-running job. If it already finished, the stream

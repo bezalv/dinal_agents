@@ -10,6 +10,7 @@ type AttachmentRow = {
   filename: string
   contentType: string
   byteSize: number
+  analysis: unknown
   createdAt: Date
 }
 
@@ -23,6 +24,8 @@ function toAttachmentDto(attachment: AttachmentRow): AttachmentDto {
     byteSize: attachment.byteSize,
     // Presigned GET is added by the application layer (storage port), not the repo.
     downloadUrl: null,
+    // Кэш vision-разбора (CC-06); форма гарантирована записью через setAttachmentAnalyses.
+    analysis: (attachment.analysis as AttachmentDto['analysis']) ?? null,
     createdAt: attachment.createdAt.toISOString(),
   }
 }
@@ -40,7 +43,7 @@ type MessageRow = {
   chatId: string
   role: 'user' | 'assistant'
   content: string
-  status: 'pending' | 'streaming' | 'completed' | 'failed'
+  status: 'pending' | 'streaming' | 'completed' | 'failed' | 'awaiting_layout'
   model: string | null
   promptTokens: number | null
   completionTokens: number | null
@@ -225,11 +228,65 @@ export function createPrismaChatRepository(db: DbClient): ChatRepository {
     },
 
     async failInflightMessages(reason) {
+      // awaiting_layout СОЗНАТЕЛЬНО не в списке: это легитимная пауза предпросмотра
+      // (CC-06), она переживает рестарт backend — сотрудник вернётся и подтвердит.
       const result = await db.message.updateMany({
         where: { status: { in: ['pending', 'streaming'] } },
         data: { status: 'failed', error: reason },
       })
       return result.count
+    },
+
+    // --- CC-06: пауза предпросмотра раскладки ---
+
+    async getInputAttachments(messageId) {
+      const rows = await db.attachment.findMany({
+        where: { messageId, kind: 'input' },
+        select: { id: true, filename: true, storageKey: true, contentType: true, analysis: true },
+      })
+      return rows.map((row) => ({
+        id: row.id,
+        filename: row.filename,
+        storageKey: row.storageKey,
+        contentType: row.contentType,
+        analysis: (row.analysis as AttachmentDto['analysis']) ?? null,
+      }))
+    },
+
+    async setAttachmentAnalyses(entries) {
+      if (entries.length === 0) return
+      await db.$transaction(
+        entries.map((entry) =>
+          db.attachment.update({ where: { id: entry.attachmentId }, data: { analysis: entry.analysis } }),
+        ),
+      )
+    },
+
+    async pauseAssistantForLayout(messageId, pendingLayout) {
+      const message = await db.message.update({
+        where: { id: messageId },
+        data: { status: 'awaiting_layout', pendingLayout: pendingLayout as object },
+        include: { attachments: true },
+      })
+      return toMessageDto(message)
+    },
+
+    async getPendingLayout(messageId) {
+      const message = await db.message.findUnique({
+        where: { id: messageId },
+        select: { status: true, pendingLayout: true },
+      })
+      if (!message || message.status !== 'awaiting_layout') return null
+      return message.pendingLayout
+    },
+
+    async resumeAssistantFromLayout(messageId, pendingLayout) {
+      const message = await db.message.update({
+        where: { id: messageId },
+        data: { status: 'streaming', pendingLayout: pendingLayout as object },
+        include: { attachments: true },
+      })
+      return toMessageDto(message)
     },
   }
 }

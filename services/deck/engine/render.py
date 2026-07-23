@@ -23,7 +23,7 @@ from .brand import (
     CHALK, CHALK_LINE, CHARCOAL, COLUMNS, GREEN_DARK, MARGIN, SALAT, SLIDE_H,
     SLIDE_W, TEXT_BODY_ON_DARK, TEXT_BODY_ON_LIGHT, TEXT_MUTED_ON_DARK,
     TEXT_MUTED_ON_LIGHT, TYPE, WHITE, Canvas, background, col, image_contain,
-    measure, px, slide_number, text_block, text_width,
+    measure, px, rect, slide_number, text_block, text_width,
 )
 from pptx.dml.color import RGBColor
 
@@ -49,6 +49,17 @@ _DEFAULT_ROLE = {
 _PARA_GAP = 10
 _STEP_ROW_GAP = 32
 _CARD_PAD = 24
+# shot (CC-06) — приложенный СКРИНШОТ как вставка-доказательство. Чужая картинка
+# (Bitrix оранжево-синий) живёт в НЕЙТРАЛЬНОЙ рамке-пруфе: тонкий контур НЕ бренд-цвета
+# (CHALK_LINE / muted на тёмном), скрин contain с паддингом внутри, подпись small muted
+# внизу рамки. Дизайн-код держит ТЕКСТ слайда; на скрин он не натягивается.
+# Эталон — .scratch/sell/sell-sheet.jpg слайд 04.
+_SHOT_PAD = 16
+_SHOT_DEFAULT_H = 320
+_SHOT_CAPTION_GAP = 8
+# Right-зона: рамка НЕ во всю рабочую высоту (стена 35% чернил валит воздух на любом
+# живом слайде), а ~60% по центру — как в эталоне sell-04. Калибровано на primary CC-06.
+_SHOT_RIGHT_DEFAULT_H = 360
 # labeled-строки (fields) — закон близости: метка ЛИПНЕТ к своему тексту (пара «лейбл→текст»
 # читается как один блок), а РАЗНЫЕ поля разведены крупным воздухом. Иначе три поля идут
 # встык одинаковым ритмом и глаз не видит границ. Большой межблочный зазор ещё и распределяет
@@ -159,6 +170,10 @@ def measure_block(block):
     if t == "image":
         # image в потоке (region flow / отсутствует, без bleed) — высота задаётся явно.
         return float(block.get("height", 240))
+    if t == "shot":
+        # Рамка-пруф в потоке: высота рамки задаётся явно (или дефолт). Подпись живёт
+        # ВНУТРИ рамки (нижняя полоса) — отдельной высоты не добавляет.
+        return float(block.get("height", _SHOT_DEFAULT_H))
     raise ValueError(f"неизвестный тип блока: {t!r}")
 
 
@@ -176,7 +191,7 @@ def _draw_text(c, paras, role, x, y, w, color, count_size=True):
     h = _measure_paras(paras, role, w)
     text_block(c.slide, paras if len(paras) > 1 else paras[0], role, x, y, w, h + 4, color=color)
     ink_w = min(w, max((text_width(p, role, w) for p in paras), default=0.0))
-    c.ink(x, y, ink_w, h)
+    c.ink(x, y, ink_w, h, kind='text')
     if count_size:
         c.sizes.append(TYPE[role]["size"])
     if color == SALAT:
@@ -258,7 +273,40 @@ def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
         _place_flow_image(c, block, y, photos_dir, missing)
         return
 
+    if t == "shot":
+        # В потоке: рамка на месте блока (грид col/span; region:full = вся ширина контента).
+        if block.get("region") == "full":
+            x, w = MARGIN, SLIDE_W - 2 * MARGIN
+        h = float(block.get("height", _SHOT_DEFAULT_H))
+        _draw_shot(c, block, x, y, w, h, bg, photos_dir, missing)
+        return
+
     raise ValueError(f"неизвестный тип блока: {t!r}")
+
+
+def _draw_shot(c, block, x, y, w, h, bg, photos_dir, missing):
+    """Нейтральная рамка-пруф: тонкий контур (НЕ бренд-цвет), скрин contain с паддингом,
+    подпись small muted в нижней полосе рамки. Рамка целиком — image-зона для коллизий;
+    подпись внутри рамки — нейтральна (часть юнита, не внешний текст)."""
+    line_color = TEXT_MUTED_ON_DARK if _is_dark(bg) else CHALK_LINE
+    rect(c.slide, x, y, w, h, fill=None, line=line_color, line_w=1)
+    c.ink(x, y, w, h, kind='image')
+
+    caption = block.get("caption")
+    inner_w = w - 2 * _SHOT_PAD
+    caption_h = measure(caption, "small", inner_w) if caption else 0.0
+    img_h = h - 2 * _SHOT_PAD - (caption_h + _SHOT_CAPTION_GAP if caption else 0.0)
+
+    path = _resolve_photo(block["source"], photos_dir, missing)
+    if path is not None and img_h > 0:
+        image_contain(c.slide, path, x + _SHOT_PAD, y + _SHOT_PAD, inner_w, img_h)
+
+    if caption:
+        cap_color = TEXT_MUTED_ON_DARK if _is_dark(bg) else TEXT_MUTED_ON_LIGHT
+        text_block(c.slide, caption, "small", x + _SHOT_PAD,
+                   y + _SHOT_PAD + img_h + _SHOT_CAPTION_GAP, inner_w, caption_h + 4,
+                   color=cap_color)
+        c.sizes.append(TYPE["small"]["size"])
 
 
 def _resolve_photo(source, photos_dir, missing):
@@ -300,10 +348,25 @@ def _place_out_of_flow_image(c, block, photos_dir, missing):
     c.picture(path, x, y, w, h, focus=focus, bleed=True)
 
 
+def _place_right_shot(c, block, bg, photos_dir, missing):
+    """shot region:right — рамка-пруф в правой зоне ВНУТРИ полей (не на вылет: чужая
+    картинка живёт в аккуратной зоне, не фоном). Слева остаётся текстовая колонка.
+    `col` задаёт левый край зоны (деф. 6 = правая половина); `height` — фикс высоты
+    (центрируется по вертикали), иначе рамка на всю рабочую высоту."""
+    ci = block.get("col", 6)
+    x = col(ci)[0]
+    w = SLIDE_W - MARGIN - x
+    h = float(block.get("height", _SHOT_RIGHT_DEFAULT_H))
+    y = MARGIN + (SLIDE_H - 2 * MARGIN - h) / 2
+    _draw_shot(c, block, x, y, w, h, bg, photos_dir, missing)
+
+
 def _is_out_of_flow(block):
-    return block["type"] == "image" and (
-        block.get("bleed") or block.get("region") in ("right", "full")
-    )
+    if block["type"] == "image":
+        return block.get("bleed") or block.get("region") in ("right", "full")
+    # shot region:right — рамка-пруф в правой зоне (эталон sell-sheet слайд 04):
+    # текст слайда живёт слева в дизайн-коде, скрин — в своей зоне справа, вне потока.
+    return block["type"] == "shot" and block.get("region") == "right"
 
 
 # --------------------------------------------------------------------- слайд
@@ -320,9 +383,12 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
     flow = [b for b in blocks if not _is_out_of_flow(b)]
     oof = [b for b in blocks if _is_out_of_flow(b)]
 
-    # 1) фоновый слой — картинки на вылет (под контентом)
+    # 1) фоновый слой — картинки на вылет (под контентом) и shot-рамки правой зоны
     for b in oof:
-        _place_out_of_flow_image(c, b, photos_dir, missing)
+        if b["type"] == "shot":
+            _place_right_shot(c, b, bg, photos_dir, missing)
+        else:
+            _place_out_of_flow_image(c, b, photos_dir, missing)
 
     # 2) двухпроходная укладка потока: сначала меряем, потом ставим стартовый y
     heights = [measure_block(b) for b in flow]

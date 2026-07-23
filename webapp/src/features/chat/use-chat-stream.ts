@@ -5,6 +5,9 @@ import type {
   ChatDetailResponse,
   ChatMessageDto,
   ChatStreamEvent,
+  ConfirmLayoutRequest,
+  LayoutPlacement,
+  LayoutUnplaced,
   SendMessageAttachment,
 } from '@dinal-agents/contracts'
 
@@ -41,12 +44,20 @@ function messageErrorText(error: unknown): string {
   return 'Не удалось отправить сообщение. Попробуйте ещё раз.'
 }
 
+/** Предпросмотр раскладки (CC-06): job на паузе, ждёт подтверждения кнопками. */
+export type LayoutPreviewState = {
+  messageId: string
+  placements: LayoutPlacement[]
+  unplaced: LayoutUnplaced[]
+}
+
 export function useChatStream(api: ChatApi, chatId: string) {
   const queryClient = useQueryClient()
   const [isStreaming, setIsStreaming] = useState(false)
   const [streamError, setStreamError] = useState<string | null>(null)
   const [stage, setStage] = useState<string | null>(null)
   const [notices, setNotices] = useState<string[]>([])
+  const [layoutPreview, setLayoutPreview] = useState<LayoutPreviewState | null>(null)
 
   const patchMessages = useCallback(
     (patch: (messages: ChatMessageDto[]) => ChatMessageDto[]) => {
@@ -78,6 +89,11 @@ export function useChatStream(api: ChatApi, chatId: string) {
       if (event.type === 'token' && assistantId) appendToMessage(assistantId, event.text)
       else if (event.type === 'stage') setStage(event.label)
       else if (event.type === 'notice') setNotices((current) => [...current, event.message])
+      else if (event.type === 'layout_preview' && assistantId) {
+        // job на паузе: показываем раскладку на подтверждение. Реальный id сообщения
+        // придёт после settle-инвалидации; для optimistic-сообщения хватит текущего.
+        setLayoutPreview({ messageId: assistantId, placements: event.placements, unplaced: event.unplaced })
+      }
     },
     [appendToMessage],
   )
@@ -130,7 +146,7 @@ export function useChatStream(api: ChatApi, chatId: string) {
     async (messageId: string) => {
       setIsStreaming(true)
       try {
-        await api.observeJob(chatId, messageId, (event) => handleEvent(null, event))
+        await api.observeJob(chatId, messageId, (event) => handleEvent(messageId, event))
       } catch {
         // ignore — the chat query still reflects the persisted state
       } finally {
@@ -140,5 +156,46 @@ export function useChatStream(api: ChatApi, chatId: string) {
     [api, chatId, handleEvent, settle],
   )
 
-  return { isStreaming, streamError, stage, notices, send, retry, observe }
+  /** CC-06: восстановить предпросмотр по persisted-раскладке (обрыв вкладки/реальный id). */
+  const restoreLayout = useCallback(
+    async (messageId: string) => {
+      try {
+        const layout = await api.getLayout(chatId, messageId)
+        setLayoutPreview({ messageId, placements: layout.placements, unplaced: layout.unplaced })
+      } catch {
+        // раскладка уже не ждёт (подтверждена/провалена) — предпросмотр не нужен
+      }
+    },
+    [api, chatId],
+  )
+
+  /** CC-06: подтвердить раскладку (с правками) и достримить рендер до артефакта. */
+  const confirmLayout = useCallback(
+    async (messageId: string, request: ConfirmLayoutRequest) => {
+      setStreamError(null)
+      setIsStreaming(true)
+      setLayoutPreview(null)
+      try {
+        await api.confirmLayout(chatId, messageId, request, (event) => handleEvent(messageId, event))
+      } catch (error) {
+        setStreamError(messageErrorText(error))
+      } finally {
+        await settle()
+      }
+    },
+    [api, chatId, handleEvent, settle],
+  )
+
+  return {
+    isStreaming,
+    streamError,
+    stage,
+    notices,
+    layoutPreview,
+    send,
+    retry,
+    observe,
+    restoreLayout,
+    confirmLayout,
+  }
 }

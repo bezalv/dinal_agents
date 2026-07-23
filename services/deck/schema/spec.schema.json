@@ -57,7 +57,8 @@
         { "$ref": "#/$defs/stepsBlock" },
         { "$ref": "#/$defs/cardBlock" },
         { "$ref": "#/$defs/fieldsBlock" },
-        { "$ref": "#/$defs/imageBlock" }
+        { "$ref": "#/$defs/imageBlock" },
+        { "$ref": "#/$defs/shotBlock" }
       ]
     },
     "eyebrowBlock": {
@@ -227,6 +228,21 @@
         "height": { "type": "number", "exclusiveMinimum": 0 },
         "bleed": { "type": "boolean" },
         "region": { "$ref": "#/$defs/imageRegion" },
+        "col": { "$ref": "#/$defs/col" },
+        "span": { "$ref": "#/$defs/span" },
+        "gap": { "$ref": "#/$defs/gap" }
+      }
+    },
+    "shotBlock": {
+      "type": "object",
+      "required": ["type", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "shot" },
+        "source": { "type": "string", "minLength": 1 },
+        "caption": { "type": "string" },
+        "region": { "$ref": "#/$defs/imageRegion" },
+        "height": { "type": "number", "exclusiveMinimum": 0 },
         "col": { "$ref": "#/$defs/col" },
         "span": { "$ref": "#/$defs/span" },
         "gap": { "$ref": "#/$defs/gap" }

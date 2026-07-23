@@ -49,6 +49,10 @@ enum MessageStatus {
   streaming
   completed
   failed
+  // CC-06: presenter-job приостановлен на предпросмотре раскладки скринов — ждёт
+  // подтверждения сотрудника. НЕ зомби: стартовый sweep такие не фейлит (легитимная
+  // пауза, раскладка в pendingLayout переживает рестарт backend).
+  awaiting_layout
 
   @@map("message_status")
 }
@@ -85,6 +89,9 @@ model Message {
   completionTokens Int?          @map("completion_tokens")
   costRub          Decimal?      @db.Decimal(12, 6) @map("cost_rub")
   error            String?
+  // CC-06: приостановленная раскладка предпросмотра (spec + placements + unplaced +
+  // соответствие имён файлов вложениям). Переживает обрыв вкладки и рестарт backend.
+  pendingLayout    Json?         @map("pending_layout")
   createdAt        DateTime      @default(now()) @map("created_at")
   chat             Chat          @relation(fields: [chatId], references: [id], onDelete: Cascade, map: "messages_chat_id_fkey")
   attachments      Attachment[]
@@ -101,6 +108,9 @@ model Attachment {
   contentType String         @map("content_type")
   byteSize    Int            @map("byte_size")
   storageKey  String         @map("storage_key")
+  // CC-06: кэш vision-разбора изображения ({kind, topic, numbers, confidence}) —
+  // повторный прогон presenter-job зрение не оплачивает.
+  analysis    Json?
   createdAt   DateTime       @default(now()) @map("created_at")
   message     Message        @relation(fields: [messageId], references: [id], onDelete: Cascade, map: "attachments_message_id_fkey")
 

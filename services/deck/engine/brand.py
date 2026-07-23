@@ -66,6 +66,9 @@ OVERFLOW_TOLERANCE = 12
 # если нужно строже; связка с MIN_DOMINANCE. Плотный материал (таблицы, финансы) может
 # потребовать доп. калибровки — здесь же.
 DOMINANCE_REQUIRED_ABOVE = 40
+# Коллизия картинка↔текст (CC-06): пересечение боксов меньше этого (px по каждой оси) —
+# шум замера (measure — оценка Pillow), не наезд. Реальный наезд — десятки px.
+COLLISION_TOLERANCE = 6
 
 
 def px(value):
@@ -391,16 +394,27 @@ class Canvas:
         self.boxes = []      # площадь контента (текст, фото, карточки) — но не фоновые плашки
         self.sizes = []      # кегли текста на слайде
         self.accents = 0
+        # Боксы по РОДУ контента — для проверки коллизий картинка↔текст (CC-06).
+        # Текст на bleed-фоне легален (фото на вылет — фон), поэтому bleed сюда не попадает.
+        self.text_boxes = []
+        self.image_boxes = []
 
-    def ink(self, x, y, w, h, bleed=False):
+    def ink(self, x, y, w, h, bleed=False, kind=None):
         # bleed=True — элемент СОЗНАТЕЛЬНО уходит в обрез (фото на вылет).
         # Всё остальное обязано жить внутри полей.
+        # kind: 'text' | 'image' | None — участие в проверке коллизий картинка↔текст.
+        # None — нейтрально (карточки, акцент-полосы, подпись внутри shot-рамки).
         self.boxes.append((x, y, w, h, bleed))
+        if not bleed:
+            if kind == 'text':
+                self.text_boxes.append((x, y, w, h))
+            elif kind == 'image':
+                self.image_boxes.append((x, y, w, h))
 
     def text(self, content, role, x, y, w, color=CHARCOAL, align=PP_ALIGN.LEFT):
         h = measure(content, role, w)
         text_block(self.slide, content, role, x, y, w, h + 4, color=color, align=align)
-        self.ink(x, y, w, h)
+        self.ink(x, y, w, h, kind='text')
         self.sizes.append(TYPE[role]['size'])
         if color == SALAT:
             self.accents += 1
@@ -422,7 +436,7 @@ class Canvas:
 
     def picture(self, path, x, y, w, h, focus=(0.5, 0.5), bleed=False):
         image_cover(self.slide, path, x, y, w, h, focus=focus)
-        self.ink(x, y, w, h, bleed=bleed)
+        self.ink(x, y, w, h, bleed=bleed, kind='image')
 
     def logo(self, x, y, height=30, variant='color'):
         logo(self.slide, x, y, height=height, variant=variant)
@@ -436,6 +450,7 @@ class Canvas:
         self._check_dominance()
         self._check_accents()
         self._check_orphan()
+        self._check_collision()
 
     def _check_bounds(self):
         # Оба поля — не рекомендация. Низ ловил прототип; верх добавлен в CC-04:
@@ -491,6 +506,23 @@ class Canvas:
                 f'{self.name}: акцент использован {self.accents} раз. '
                 f'Пять акцентов — это ноль акцентов; выделять можно одно.'
             )
+
+    def _check_collision(self):
+        # Картинка НЕ налезает на текст (CC-06). ТОЛЬКО картинка↔текст — это то, на что
+        # наступили в demo (.scratch/sell слайд 01); полные коллизии всех блоков и
+        # авто-размер контейнеров — отдельный долг ВНЕ CC-06, сюда не расползаемся.
+        # bleed-картинки исключены при ink (фон на вылет — текст поверх легален).
+        for ix, iy, iw, ih in self.image_boxes:
+            for tx, ty, tw, th in self.text_boxes:
+                over_x = min(ix + iw, tx + tw) - max(ix, tx)
+                over_y = min(iy + ih, ty + th) - max(iy, ty)
+                if over_x > COLLISION_TOLERANCE and over_y > COLLISION_TOLERANCE:
+                    raise CompositionError(
+                        f'{self.name}: картинка налезает на текст '
+                        f'(пересечение {over_x:.0f}×{over_y:.0f} px). Картинка живёт в СВОЕЙ '
+                        f'зоне: уведи её в правую зону/рамку или сузь текстовую колонку — '
+                        f'текст и скрин не делят одну область.'
+                    )
 
     def _check_orphan(self):
         # Осколок — одинокий мелкий хвост на пустом холсте (сирота от разбивки).

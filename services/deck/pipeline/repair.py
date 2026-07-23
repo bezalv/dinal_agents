@@ -27,6 +27,9 @@ from engine.render import validate_slide
 _HROLE_ORDER = ["hero", "display", "h1", "h2", "h3"]
 # Блоки-контейнеры и ключ их элементов — что можно разбить между слайдами.
 _ITEM_KEYS = {"list": "items", "steps": "items", "fields": "items", "card": "paras"}
+# Слайд со скрином в правой зоне: текст живёт в ЛЕВОЙ колонке (CC-06). Композитор,
+# забывший span, растягивает текст под рамку — чиним детерминированно, ужимая спаны.
+_LEFT_COLUMN_SPAN = 5
 
 
 class RepairFailed(Exception):
@@ -50,16 +53,42 @@ def _lower(block, steps):
         block["role"] = "display"
 
 
+def _has_right_shot(slide):
+    return any(b.get("type") == "shot" and b.get("region") == "right" for b in slide["blocks"])
+
+
+def _left_column(slide):
+    """Ужать текстовые блоки в левую колонку (спаны ≤ _LEFT_COLUMN_SPAN), чтобы текст
+    не жил под правой рамкой-пруфом. Структурная правка: слова автора не тронуты.
+    `number` НЕ ужимаем: крупная цифра не должна переноситься на строки («1 132 /
+    269 ₽» — дефект); если она конфликтует с рамкой, лестница компактизации понизит
+    её роль (hero→display), а не сломает перенос."""
+    v = copy.deepcopy(slide)
+    for b in v["blocks"]:
+        if b.get("type") in ("shot", "number"):
+            continue
+        if b.get("col", 0) + b.get("span", 12) > _LEFT_COLUMN_SPAN:
+            b["col"] = 0
+            b["span"] = _LEFT_COLUMN_SPAN
+    return v
+
+
 def _compaction_variants(slide):
-    """От слабой к сильной компактизации: as-is, затем понижение ролей + ужатие gaps."""
-    yield slide
+    """От слабой к сильной компактизации: as-is, затем понижение ролей + ужатие gaps.
+    Для слайдов с right-рамкой каждая ступень идёт и в варианте «левая колонка»."""
+    bases = [slide]
+    if _has_right_shot(slide):
+        bases.append(_left_column(slide))
+    for base in bases:
+        yield base
     for steps, gapcap in ((1, 24), (2, 16), (3, 12)):
-        v = copy.deepcopy(slide)
-        for b in v["blocks"]:
-            _lower(b, steps)
-            if "gap" in b:
-                b["gap"] = min(b["gap"], gapcap)
-        yield v
+        for base in bases:
+            v = copy.deepcopy(base)
+            for b in v["blocks"]:
+                _lower(b, steps)
+                if "gap" in b:
+                    b["gap"] = min(b["gap"], gapcap)
+            yield v
 
 
 def _items_of(block):

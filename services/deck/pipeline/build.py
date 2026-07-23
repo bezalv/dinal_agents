@@ -51,14 +51,11 @@ def _dump(debug_dir, name, obj):
         )
 
 
-def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
-               per_slide_attempts=PER_SLIDE_ATTEMPTS, debug_dir=None):
-    """Полный compose -> послайдовая проверка/пересборка -> финальный рендер.
+def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyses=None):
+    """Фазы A+B композитора -> отформатированная валидная спека (БЕЗ рендера).
 
-    Возвращает {slides, missing_photos}. Кидает DeckBuildError, если какой-то слайд не
-    удалось разложить за `per_slide_attempts` попыток (с указанием слайда и причины).
-    usage копится по всем вызовам Polza (первичный compose + пересборки). `debug_dir` (опц.) —
-    куда сдампить base_spec.json/final_spec.json для разбора без повторного платного прогона.
+    Вынесено из build_deck для CC-06: `/plan` собирает спеку и раскладку скринов,
+    рендер идёт ПОЗЖЕ отдельным шагом после подтверждения сотрудником.
     """
     # Фаза A (CC-07) — нарратив ДО вёрстки: план заголовков+типов. Деградация: если план
     # не удался, НЕ теряем весь job — верстаем однофазно (outline=None), как до CC-07.
@@ -70,12 +67,24 @@ def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
         print(f"[build] Фаза A (план) не удалась, верстаю однофазно: {exc}")
 
     # Фаза B — вёрстка по плану (или однофазно при outline=None).
-    spec = compose(cleaned, photos=photo_names, mode=mode, usage_out=usage, outline=outline)
+    spec = compose(cleaned, photos=photo_names, mode=mode, usage_out=usage, outline=outline,
+                   shot_analyses=shot_analyses)
     # Типографика чисел (CC-07) ДО валидации/рендера: движковые чеки видят финальный текст
     # и его ширину. Цифры вне сверки дословности — страж не задет (см. numfmt / test_numfmt).
     spec = format_numbers_in_spec(spec)
     _dump(debug_dir, "base_spec.json", spec)  # сохранить ДО валидации — не потерять при падении
     validate_spec(spec)  # схема всей колоды — один раз
+    return spec
+
+
+def finish_deck(spec, mode, out_pptx, photos_dir, usage,
+                per_slide_attempts=PER_SLIDE_ATTEMPTS, debug_dir=None):
+    """Спека -> послайдовая проверка/пересборка/ремонт -> .pptx.
+
+    Общий хвост build_deck и `/render` (CC-06: рендер подтверждённой спеки без compose).
+    Кидает DeckBuildError, если слайд не лёг за `per_slide_attempts` LLM-попыток И
+    детерминированный ремонт (CC-08) не помог.
+    """
     slides = list(spec["slides"])
 
     # Идём по позициям. Упавший слайд пересобираем В ИЗОЛЯЦИИ: результат — 1 или 2 слайда
@@ -118,3 +127,16 @@ def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
     _dump(debug_dir, "final_spec.json", {"slides": slides})
     # Финальный рендер — авторитетная проверка всей колоды с корректным total у каждого слайда.
     return render({"slides": slides}, out_pptx, photos_dir=photos_dir)
+
+
+def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
+               per_slide_attempts=PER_SLIDE_ATTEMPTS, debug_dir=None):
+    """Полный compose -> послайдовая проверка/пересборка -> финальный рендер.
+
+    Возвращает {slides, missing_photos, warnings}. Кидает DeckBuildError, если слайд не
+    удалось разложить (с указанием слайда и причины). usage копится по всем вызовам Polza.
+    `debug_dir` (опц.) — дампы plan/base_spec/final_spec для разбора без платного повтора.
+    """
+    spec = compose_spec(cleaned, photo_names, mode, usage, debug_dir=debug_dir)
+    return finish_deck(spec, mode, out_pptx, photos_dir, usage,
+                       per_slide_attempts=per_slide_attempts, debug_dir=debug_dir)

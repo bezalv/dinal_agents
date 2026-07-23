@@ -71,6 +71,7 @@ async function prepareChat(service: ChatService, userId: string, chatId: string,
 function createInMemoryRepository(): ChatRepository & { messages: ChatMessageDto[] } {
   const chats = new Map<string, { id: string; userId: string; agentSlug: string; title: string }>()
   const messages: ChatMessageDto[] = []
+  const pendingLayouts = new Map<string, unknown>()
   let seq = 0
   const nextId = (prefix: string) => `${prefix}_${(seq += 1)}`
   const iso = () => new Date(seq * 1000).toISOString()
@@ -159,6 +160,29 @@ function createInMemoryRepository(): ChatRepository & { messages: ChatMessageDto
     },
     async failInflightMessages() {
       return 0
+    },
+    // --- CC-06: пауза предпросмотра (unit-тесты чат-агента её не используют; job-флоу
+    // с реальным Prisma покрывает интеграционный тест) ---
+    async getInputAttachments() {
+      return []
+    },
+    async setAttachmentAnalyses() {},
+    async pauseAssistantForLayout(messageId, pendingLayout) {
+      const message = messages.find((m) => m.id === messageId)!
+      Object.assign(message, { status: 'awaiting_layout' })
+      pendingLayouts.set(messageId, pendingLayout)
+      return message
+    },
+    async getPendingLayout(messageId) {
+      const message = messages.find((m) => m.id === messageId)
+      if (!message || message.status !== 'awaiting_layout') return null
+      return pendingLayouts.get(messageId) ?? null
+    },
+    async resumeAssistantFromLayout(messageId, pendingLayout) {
+      const message = messages.find((m) => m.id === messageId)!
+      Object.assign(message, { status: 'streaming' })
+      pendingLayouts.set(messageId, pendingLayout)
+      return message
     },
   }
 }
