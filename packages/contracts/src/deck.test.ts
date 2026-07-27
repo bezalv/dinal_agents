@@ -29,11 +29,20 @@ const validDeck: DeckSpec = {
       ],
     },
     {
-      bg: 'accent',
+      // CC-10: сплошного зелёного фона больше нет — редкий тёмный + акцент-слово Light Italic.
+      bg: 'dark',
       anchor: 'center',
+      mark: true,
       blocks: [
         { type: 'number', role: 'hero', text: '10' },
         { type: 'text', role: 'lead', content: 'шагов от боли до эффекта' },
+        {
+          type: 'kpi_row',
+          items: [
+            { value: '95', label: 'сделок закрыты преждевременно' },
+            { value: '6,56 млн ₽', label: 'сумма найденных потерь' },
+          ],
+        },
       ],
     },
     {
@@ -63,6 +72,36 @@ describe('deck contract', () => {
 
   test('rejects an unknown background', () => {
     expect(() => deckSpecSchema.parse({ slides: [{ ...validDeck.slides[0], bg: 'purple' }] })).toThrow()
+  })
+
+  test('rejects the retired solid-green background (CC-10)', () => {
+    // Сплошной зелёный слайд — запрет визуального языка: значения нет в контракте.
+    expect(() => deckSpecSchema.parse({ slides: [{ ...validDeck.slides[0], bg: 'accent' }] })).toThrow()
+  })
+
+  test('parses a heading with an italic accent substring', () => {
+    expect(
+      deckBlockSchema.parse({
+        type: 'heading',
+        role: 'h2',
+        text: 'ИИ-контур управления продажами',
+        accent: 'продажами',
+      }),
+    ).toBeTruthy()
+    expect(() => deckBlockSchema.parse({ type: 'heading', role: 'h2', text: 'x', accent: '' })).toThrow()
+  })
+
+  test('kpi_row demands 2-4 items with value and label', () => {
+    expect(() =>
+      deckBlockSchema.parse({ type: 'kpi_row', items: [{ value: '95', label: 'сделок' }] }),
+    ).toThrow()
+    expect(() =>
+      deckBlockSchema.parse({
+        type: 'kpi_row',
+        items: Array.from({ length: 5 }, () => ({ value: '1', label: 'x' })),
+      }),
+    ).toThrow()
+    expect(() => deckBlockSchema.parse({ type: 'kpi_row', items: [{ value: '95' }, { value: '13%' }] })).toThrow()
   })
 
   test('rejects an unknown anchor', () => {

@@ -107,6 +107,11 @@ def _fmt_block(block):
         for item in block.get("items", []):
             item["label"] = format_number_text(item.get("label", ""))
             item["text"] = format_number_text(item.get("text", ""))
+    elif t == "kpi_row":
+        # KPI-цифры — главный потребитель типографики: шпация разрядов, узкий ₽.
+        for item in block.get("items", []):
+            item["value"] = format_number_text(item.get("value", ""))
+            item["label"] = format_number_text(item.get("label", ""))
 
 
 def format_numbers_in_slides(slides):

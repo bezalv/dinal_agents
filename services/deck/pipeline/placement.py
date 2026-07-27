@@ -57,6 +57,8 @@ def _slide_text(slide):
             parts.extend(b.get("paras", []))
         elif t == "fields":
             parts.extend(x for it in b.get("items", []) for x in (it.get("label", ""), it.get("text", "")))
+        elif t == "kpi_row":
+            parts.extend(x for it in b.get("items", []) for x in (it.get("value", ""), it.get("label", "")))
     return " ".join(parts)
 
 

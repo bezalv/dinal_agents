@@ -42,8 +42,19 @@ EMU_PER_PX = 9525
 # слайды) их придётся подкрутить — и это должна быть ОДНА правка в одном месте,
 # а не поиск class-атрибутов по коду. Значения — из прототипа, проверены рендером.
 MIN_AIR = 0.45          # не меньше 45% слайда — воздух
+                        # CC-10: порог ОСТАВЛЕН при переходе на светлую базу — тело выросло
+                        # (20→22), но светлый язык требует не меньше воздуха; финальная
+                        # ОСОЗНАННАЯ калибровка — Ф4 на новых фикстурах (правка Сани №1).
 MIN_DOMINANCE = 2.0     # доминанта минимум вдвое крупнее следующего по величине
-MAX_ACCENTS = 2         # акцентный салатовый — максимум в двух местах
+MAX_ACCENTS = 2         # акцент-МАСС максимум два на слайд (см. переосмысление ниже)
+# CC-10, переосмысление акцента (правка Сани №2). На тёмной теме акцент = «салатовый
+# элемент», и их было мало. На светлой зелёный — это ЯЗЫК (eyebrow, подписи, номера,
+# hair-линии сами не зелёные, но мелкий зелёный текст — навигация): считать каждый
+# зелёный элемент — проверка либо валит нормальный слайд, либо врёт. Новое определение:
+# акцент = зелёная МАССА-фокус — зелёный ТЕКСТ кеглем ≥ ACCENT_MASS_MIN (h2 и крупнее:
+# акцент-слово заголовка, зелёная KPI-цифра, display-число) ИЛИ салатовая полоса (rule).
+# Мелкий зелёный (< ACCENT_MASS_MIN) — язык, в бюджет акцентов не входит.
+ACCENT_MASS_MIN = 40
 # Осколок: слайд БЕЗ заголовка, занятый меньше этой доли — почти пустой холст с одиноким
 # хвостом (сирота от разбивки). Это дефект вёрстки, движок обязан его ловить (CC-05b).
 ORPHAN_MAX_OCCUPANCY = 0.09
@@ -93,8 +104,13 @@ SALAT = RGBColor(0x72, 0xD3, 0x2C)
 GREEN = RGBColor(0x1E, 0xB5, 0x19)
 GREEN_DARK = RGBColor(0x02, 0x8E, 0x37)
 CHALK_LINE = RGBColor(0xE8, 0xE1, 0xE1)
+# Зелёная семья бренда — для счёта акцент-масс (см. ACCENT_MASS_MIN выше).
+GREEN_FAMILY = (SALAT, GREEN, GREEN_DARK)
 
-TEXT_BODY_ON_LIGHT = RGBColor(0x41, 0x4A, 0x51)
+# CC-10: тело на светлом — мягче прежнего (0x41,0x4A,0x51 → 0x54,0x5C,0x63): светлая
+# воздушная база читается «дороже» с приглушённым телом; угольный INK — заголовкам.
+# Значение из одобренного прототипа .scratch/v3 (INK_SOFT).
+TEXT_BODY_ON_LIGHT = RGBColor(0x54, 0x5C, 0x63)
 TEXT_MUTED_ON_LIGHT = RGBColor(0x6B, 0x73, 0x79)
 TEXT_BODY_ON_DARK = RGBColor(0xC9, 0xCE, 0xD2)
 TEXT_MUTED_ON_DARK = RGBColor(0x8B, 0x93, 0x99)
@@ -108,18 +124,32 @@ TYPE = {
     # ступень hero добавлена сверх него сознательно (согласовано с продуктом) ради правила
     # «размер = важность»: доминанта должна быть крупнее следующего кегля В РАЗЫ, а не на
     # пару пунктов. Дальше дизайн-кода вверх без отдельного согласования не выходить.
+    #
+    # CC-10 (визуальный язык v3, светлая база): display 88→92, lead 24→26, body 20→22,
+    # small 16→17 — светлая тема требует крупнее тело (одобренный прототип .scratch/v3).
+    # + `kpi` — числа KPI-ряда (крупные, плотный трекинг). Италик задаёт ключ `italic`
+    # (Light Italic — фирменный «курсивный» контраст, акцент-слово заголовка).
     'hero':    dict(size=150, weight='extrabold', lh=0.96, spc=-20, caps=False),
-    'display': dict(size=88, weight='extrabold', lh=1.04, spc=0, caps=False),
+    'display': dict(size=92, weight='extrabold', lh=1.02, spc=0, caps=False),
     'h1':      dict(size=60, weight='bold', lh=1.06, spc=0, caps=False),
-    'h2':      dict(size=40, weight='bold', lh=1.18, spc=0, caps=False),
+    # h2 40→44: тело выросло до 22, и пара «заголовок слайда + тело» обязана держать
+    # доминанту ≥2× (44/22 = 2.0). Оставить 40 — каждый h2+body слайд валился бы на 1.8×.
+    'h2':      dict(size=44, weight='bold', lh=1.14, spc=0, caps=False),
     'h3':      dict(size=28, weight='medium', lh=1.18, spc=0, caps=False),
-    'lead':    dict(size=24, weight='light', lh=1.45, spc=0, caps=False),
-    'body':    dict(size=20, weight='regular', lh=1.45, spc=0, caps=False),
-    'small':   dict(size=16, weight='regular', lh=1.45, spc=0, caps=False),
-    'eyebrow': dict(size=14, weight='medium', lh=1.18, spc=147, caps=True),
+    'lead':    dict(size=26, weight='light', lh=1.4, spc=0, caps=False),
+    # kpi 76 (прототип) → 88: (а) единая шкала крупных цифр — KPI и display-число одного
+    # кегля (методология CC-07); (б) канонический слайд «h2-заголовок + KPI-ряд» держит
+    # доминанту ровно 2.0× (88/44). При 76 такой слайд валился на 1.7×.
+    'kpi':     dict(size=88, weight='extrabold', lh=1.0, spc=-10, caps=False),
+    'body':    dict(size=22, weight='regular', lh=1.45, spc=0, caps=False),
+    'small':   dict(size=17, weight='regular', lh=1.4, spc=0, caps=False),
+    'eyebrow': dict(size=14, weight='medium', lh=1.2, spc=160, caps=True),
 }
 FONT = 'Core Sans M'
 WEIGHT_BOLD = {'bold', 'extrabold'}
+# Акцент-слово заголовка (CC-10): тот же кегль, Light Italic, зелёным. Это НАЧЕРТАНИЕ
+# внутри heading-блока, не отдельная роль типошкалы — собирается rich-run'ом в рендере.
+ACCENT_FACE = dict(weight='light', italic=True)
 
 
 def _set_run_style(run, style, color):
@@ -127,6 +157,7 @@ def _set_run_style(run, style, color):
     f.name = FONT
     f.size = pt(style['size'])
     f.bold = style['weight'] in WEIGHT_BOLD
+    f.italic = bool(style.get('italic'))
     f.color.rgb = color
     rPr = run._r.get_or_add_rPr()
     if style['spc']:
@@ -165,6 +196,28 @@ def text_block(slide, content, role, x, y, w, h=None, color=CHARCOAL,
     return box
 
 
+def rich_text_block(slide, segments, role, x, y, w, h=None):
+    """Один параграф из разностилевых run'ов НА БАЗЕ роли (CC-10: акцент-слово заголовка).
+
+    segments: [(text, style_overrides|None, color)] — overrides накладываются на TYPE[role]
+    (кегль/межстрочный сохраняются: акцент-слово живёт в том же заголовке, меняется только
+    начертание Light Italic и цвет)."""
+    style = TYPE[role]
+    if h is None:
+        h = style['size'] * style['lh'] * 1.6
+    box = slide.shapes.add_textbox(px(x), px(y), px(w), px(h))
+    tf = box.text_frame
+    tf.word_wrap = True
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    p = tf.paragraphs[0]
+    _set_line_spacing(p, style)
+    for text_part, overrides, color in segments:
+        run = p.add_run()
+        run.text = text_part
+        _set_run_style(run, {**style, **(overrides or {})}, color)
+    return box
+
+
 def rect(slide, x, y, w, h, fill=None, line=None, line_w=1):
     shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, px(x), px(y), px(w), px(h))
     shape.shadow.inherit = False
@@ -198,6 +251,8 @@ def background(slide, prs, color):
 # там, где кончился предыдущий, а не по угаданной координате.
 _FONT_FILES = {
     'light': 'CoreSansM-35Light.otf',
+    # CC-10: фирменный «курсивный» контраст — Light Italic (акцент-слово в заголовке).
+    'light-italic': 'CoreSansM-35LightItalic.otf',
     'regular': 'CoreSansM-45Regular.otf',
     'medium': 'CoreSansM-55Medium.otf',
     'bold': 'CoreSansM-65Bold.otf',
@@ -247,6 +302,17 @@ def measure(text, role, width_px):
     style = TYPE[role]
     lines = len(wrap_lines(text, role, width_px))
     return lines * style['size'] * style['lh'] * LINE_BASE
+
+
+def text_line_width(text, role):
+    """Ширина текста ОДНОЙ строкой (без переносов), с трекингом. Для KPI-цифр:
+    неразрывные шпации (U+202F) внутри числа не должны считаться точками переноса —
+    поэтому меряем строку целиком, а не через wrap_lines."""
+    style = TYPE[role]
+    font = _pil_font(style['weight'], style['size'])
+    tracking = style['spc'] / 100 / 0.75 if style['spc'] else 0
+    base = font.getlength(text.upper() if style['caps'] else text)
+    return base + tracking * max(len(text) - 1, 0)
 
 
 def text_width(text, role, width_px):
@@ -411,20 +477,24 @@ class Canvas:
             elif kind == 'image':
                 self.image_boxes.append((x, y, w, h))
 
+    def count_accent(self, color, size=None):
+        """Учесть акцент-МАССУ (CC-10): зелёный текст кеглем ≥ ACCENT_MASS_MIN или
+        полоса (size=None). Мелкий зелёный — язык светлой темы, не акцент."""
+        if color in GREEN_FAMILY and (size is None or size >= ACCENT_MASS_MIN):
+            self.accents += 1
+
     def text(self, content, role, x, y, w, color=CHARCOAL, align=PP_ALIGN.LEFT):
         h = measure(content, role, w)
         text_block(self.slide, content, role, x, y, w, h + 4, color=color, align=align)
         self.ink(x, y, w, h, kind='text')
         self.sizes.append(TYPE[role]['size'])
-        if color == SALAT:
-            self.accents += 1
+        self.count_accent(color, TYPE[role]['size'])
         return h
 
     def accent(self, x, y, w=96, h=6, color=SALAT):
         rect(self.slide, x, y, w, h, fill=color)
         self.ink(x, y, w, h)
-        if color == SALAT:
-            self.accents += 1
+        self.count_accent(color)
 
     def panel(self, x, y, w, h, fill):
         """Фоновая плашка — это не контент. В воздух не засчитывается."""

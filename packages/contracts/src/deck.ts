@@ -14,8 +14,11 @@ import { z } from 'zod'
  * При правке ОБА держать синхронными — иначе композитор и движок разойдутся.
  */
 
-// Фон слайда — брендовая роль, не цвет. Движок резолвит в RGB (CHARCOAL/CHALK/WHITE/GREEN_DARK).
-export const deckBackgroundSchema = z.enum(['dark', 'light', 'chalk', 'accent'])
+// Фон слайда — брендовая роль, не цвет. Движок резолвит в RGB (WHITE/CHALK/CHARCOAL).
+// CC-10: light — основной, chalk — вторичный, dark — редкий драматичный (финал/CTA).
+// Роль `accent` (сплошной зелёный слайд) ВЫПИЛЕНА: брендбук верстается светло, зелёный —
+// точечный акцент, не обои. Запрещённого значения в контракте не существует.
+export const deckBackgroundSchema = z.enum(['dark', 'light', 'chalk'])
 
 // Вертикальная привязка потока блоков: от верхнего поля или по центру рабочей зоны.
 export const deckAnchorSchema = z.enum(['top', 'center'])
@@ -57,6 +60,10 @@ export const headingBlockSchema = z.strictObject({
   type: z.literal('heading'),
   role: headingRoleSchema,
   text: z.string(),
+  // CC-10: акцент-слово — ПОДСТРОКА text, которую движок рисует Core Sans M Light Italic
+  // зелёным (фирменный «курсивный» контраст). Слова автора не меняются — только начертание;
+  // движок проверяет accent ⊂ text и роняет сборку при несовпадении.
+  accent: z.string().min(1).optional(),
   ...gridFields,
   ...colorField,
 })
@@ -138,6 +145,22 @@ export const imageBlockSchema = z.strictObject({
   ...gridFields,
 })
 
+// KPI-ряд (CC-10): 2-4 крупные цифры в строку, под каждой — подпись (eyebrow-стилем).
+// Статистика — рядом героев, а не одинокая цифра. Движок: равные колонки по замеру самой
+// широкой цифры; перенос значения (`₽`/`млн` на второй строке) РОНЯЕТ сборку — это проверка,
+// не пожелание. value и label — слова автора (дословность), value форматирует numfmt.
+export const kpiItemSchema = z.strictObject({
+  value: z.string().min(1),
+  label: z.string().min(1),
+})
+
+export const kpiRowBlockSchema = z.strictObject({
+  type: z.literal('kpi_row'),
+  items: z.array(kpiItemSchema).min(2).max(4),
+  ...gridFields,
+  ...colorField,
+})
+
 // Приложенный СКРИНШОТ как вставка-доказательство (CC-06). В отличие от `image`
 // (фон/фото объекта в дизайн-коде), `shot` — чужая картинка (дашборд, CRM) в НЕЙТРАЛЬНОЙ
 // рамке-пруфе: тонкий контур (не бренд-цвет), скрин `contain` внутри, подпись снизу.
@@ -165,11 +188,15 @@ export const deckBlockSchema = z.discriminatedUnion('type', [
   fieldsBlockSchema,
   imageBlockSchema,
   shotBlockSchema,
+  kpiRowBlockSchema,
 ])
 
 export const deckSlideSchema = z.strictObject({
   bg: deckBackgroundSchema,
   anchor: deckAnchorSchema,
+  // CC-10: деликатный знак-паттерн (бледный фирменный знак в углу) — фон-текстура
+  // слайда-раздела/титула вместо сплошной заливки. Позицию/размер/бледность решает движок.
+  mark: z.boolean().optional(),
   blocks: z.array(deckBlockSchema).min(1),
 })
 
@@ -199,6 +226,8 @@ export type FieldItem = z.infer<typeof fieldItemSchema>
 export type FieldsBlock = z.infer<typeof fieldsBlockSchema>
 export type ImageBlock = z.infer<typeof imageBlockSchema>
 export type ShotBlock = z.infer<typeof shotBlockSchema>
+export type KpiItem = z.infer<typeof kpiItemSchema>
+export type KpiRowBlock = z.infer<typeof kpiRowBlockSchema>
 export type DeckBlock = z.infer<typeof deckBlockSchema>
 export type DeckSlide = z.infer<typeof deckSlideSchema>
 export type DeckSpec = z.infer<typeof deckSpecSchema>

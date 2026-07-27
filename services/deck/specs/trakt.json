@@ -95,11 +95,11 @@
       ]
     },
     {
-      "bg": "accent",
+      "bg": "dark",
       "anchor": "center",
       "blocks": [
         { "type": "eyebrow", "text": "Без чего метод не работает", "color": "accent", "gap": 26 },
-        { "type": "heading", "role": "display", "text": "Без второго слоя агента просто игнорируют", "color": "strong", "span": 10, "gap": 46 },
+        { "type": "heading", "role": "display", "text": "Без второго слоя агента просто игнорируют", "accent": "просто игнорируют", "color": "strong", "span": 10, "gap": 46 },
         { "type": "text", "role": "body", "content": "Агент закрывает механику процесса; культуру, правила и последствия закрывает руководство.", "color": "body", "span": 7 }
       ]
     },

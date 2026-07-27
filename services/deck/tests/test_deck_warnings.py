@@ -26,11 +26,19 @@ def test_three_base_backgrounds_warns():
     assert any("фон" in m.lower() for m in w), w
 
 
-def test_two_base_plus_single_accent_break_is_clean():
-    # dark и light — основы (по ≥2 слайда), accent — единичный разрыв: не считается основой
-    spec = {"slides": [_slide("dark"), _slide("dark"), _slide("light"), _slide("light"),
-                       _slide("accent")]}
-    assert not any("фон" in m.lower() for m in deck_warnings(spec))
+def test_light_chalk_base_plus_single_dark_finale_is_clean():
+    # CC-10: белый+мел — база, единичный тёмный финал — легитимная пунктуация
+    spec = {"slides": [_slide("light"), _slide("light"), _slide("chalk"), _slide("chalk"),
+                       _slide("dark")]}
+    w = deck_warnings(spec)
+    assert not any("фон" in m.lower() for m in w)
+    assert not any("тёмных" in m.lower() for m in w)
+
+
+def test_more_than_one_dark_slide_warns():
+    # CC-10: тёмный — редкий драматичный ход, максимум один на колоду
+    spec = {"slides": [_slide("light"), _slide("light"), _slide("dark"), _slide("dark")]}
+    assert any("тёмных" in m.lower() for m in deck_warnings(spec))
 
 
 # ------------------------------------------------------------- шкала цифр
@@ -48,7 +56,8 @@ def test_uniform_number_scale_is_clean():
 
 
 def test_clean_deck_has_no_warnings():
-    spec = {"slides": [_slide("dark", _num("hero")), _slide("light"), _slide("dark")]}
+    # канон CC-10: светлая база + один тёмный финал
+    spec = {"slides": [_slide("light", _num("hero")), _slide("chalk"), _slide("dark")]}
     assert deck_warnings(spec) == []
 
 

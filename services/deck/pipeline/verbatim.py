@@ -31,6 +31,8 @@ _CONTENT_EXTRACTORS = {
     # fields: и метка (авторское название поля — «Цель шага», «Проверка»), и текст —
     # слова автора, лишь визуально приглушённые. Обе части идут в сверку дословности.
     "fields": lambda b: [x for it in b.get("items", []) for x in (it.get("label", ""), it.get("text", ""))],
+    # kpi_row (CC-10): значение (числа вне сверки by design) и подпись — слова автора.
+    "kpi_row": lambda b: [x for it in b.get("items", []) for x in (it.get("value", ""), it.get("label", ""))],
 }
 
 

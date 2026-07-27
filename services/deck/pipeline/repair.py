@@ -26,7 +26,9 @@ from engine.render import validate_slide
 # Порядок ролей заголовка от крупного к мелкому — для понижения.
 _HROLE_ORDER = ["hero", "display", "h1", "h2", "h3"]
 # Блоки-контейнеры и ключ их элементов — что можно разбить между слайдами.
-_ITEM_KEYS = {"list": "items", "steps": "items", "fields": "items", "card": "paras"}
+# kpi_row: 4 цифры не влезли -> 2+2 (контракт требует ≥2 на ряд — сплит держит инвариант).
+_ITEM_KEYS = {"list": "items", "steps": "items", "fields": "items", "card": "paras",
+              "kpi_row": "items"}
 # Слайд со скрином в правой зоне: текст живёт в ЛЕВОЙ колонке (CC-06). Композитор,
 # забывший span, растягивает текст под рамку — чиним детерминированно, ужимая спаны.
 _LEFT_COLUMN_SPAN = 5
@@ -113,7 +115,15 @@ def _split_in_two(slide):
     остаются на первой половине, ПОСЛЕ — на второй. Слова автора не теряются.
     """
     blocks = slide["blocks"]
-    splittable = [(i, b) for i, b in enumerate(blocks) if len(_items_of(b)) >= 2]
+
+    def _can_split(b):
+        n = len(_items_of(b))
+        # kpi_row: контракт требует ≥2 цифр в ряду — делим только 4 -> 2+2.
+        if b.get("type") == "kpi_row":
+            return n >= 4
+        return n >= 2
+
+    splittable = [(i, b) for i, b in enumerate(blocks) if _can_split(b)]
     if not splittable:
         return None
     idx, block = max(splittable, key=lambda ib: len(_items_of(ib[1])))

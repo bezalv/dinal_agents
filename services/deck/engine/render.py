@@ -20,17 +20,19 @@ from pptx import Presentation
 from pptx.enum.text import PP_ALIGN
 
 from .brand import (
-    CHALK, CHALK_LINE, CHARCOAL, COLUMNS, GREEN_DARK, MARGIN, SALAT, SLIDE_H,
-    SLIDE_W, TEXT_BODY_ON_DARK, TEXT_BODY_ON_LIGHT, TEXT_MUTED_ON_DARK,
-    TEXT_MUTED_ON_LIGHT, TYPE, WHITE, Canvas, background, col, image_contain,
-    measure, px, rect, slide_number, text_block, text_width,
+    ACCENT_FACE, CHALK, CHALK_LINE, CHARCOAL, COLUMNS, CompositionError, GREEN_DARK,
+    LINE_BASE, MARGIN, SALAT, SLIDE_H, SLIDE_W, TEXT_BODY_ON_DARK, TEXT_BODY_ON_LIGHT,
+    TEXT_MUTED_ON_DARK, TEXT_MUTED_ON_LIGHT, TYPE, WHITE, Canvas, background, col,
+    image_contain, measure, px, rect, slide_number, text_block, text_line_width,
+    text_width, wrap_lines,
 )
 from pptx.dml.color import RGBColor
 
 _SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema" / "spec.schema.json"
 
 # Фон слайда -> заливка. Роль, а не RGB: движок решает конкретный цвет.
-BG_FILL = {"dark": CHARCOAL, "light": WHITE, "chalk": CHALK, "accent": GREEN_DARK}
+# CC-10: сплошного зелёного фона (accent) больше НЕТ — светлая база, dark редкий.
+BG_FILL = {"dark": CHARCOAL, "light": WHITE, "chalk": CHALK}
 
 # Номер шага — ритм, а не акцент: приглушённый, чтобы «пять цифр» не стали пятью акцентами.
 _STEP_NUM_DARK = RGBColor(0x2A, 0x38, 0x44)
@@ -43,6 +45,8 @@ _DEFAULT_ROLE = {
     "text": "body",
     "list": "body",
     "card": "body",
+    # KPI-цифры по умолчанию угольные; зелёная (color: accent) — акцент-масса слайда.
+    "kpi_row": "strong",
 }
 
 # Межпараграфный и пошаговый ритм (px).
@@ -60,6 +64,16 @@ _SHOT_CAPTION_GAP = 8
 # Right-зона: рамка НЕ во всю рабочую высоту (стена 35% чернил валит воздух на любом
 # живом слайде), а ~60% по центру — как в эталоне sell-04. Калибровано на primary CC-06.
 _SHOT_RIGHT_DEFAULT_H = 360
+# KPI-ряд (CC-10): колонка = ширина СВОЕЙ цифры одной строкой (min — под подпись),
+# сумма ряда обязана влезть в блок — иначе роняем (меньше цифр в ряду / короче значение).
+# Цифра НЕ переносится: неразрывные шпации внутри числа — не точки переноса (замер
+# text_line_width, не wrap_lines). Подпись переносится свободно (small, 2-3 строки — норма).
+_KPI_LABEL_GAP = 10
+_KPI_COL_GUTTER = 48
+_KPI_MIN_COL = 150
+# Watermark-знак (CC-10): бледный фирменный знак в правом-нижнем углу слайда-раздела.
+# Позиция/размер — детерминированно здесь; в контракте только флаг слайда `mark`.
+_MARK_WIDTH = 430
 # labeled-строки (fields) — закон близости: метка ЛИПНЕТ к своему тексту (пара «лейбл→текст»
 # читается как один блок), а РАЗНЫЕ поля разведены крупным воздухом. Иначе три поля идут
 # встык одинаковым ритмом и глаз не видит границ. Большой межблочный зазор ещё и распределяет
@@ -78,7 +92,7 @@ _FIELD_STRETCH_CAP = 72
 
 
 def _is_dark(bg):
-    return bg in ("dark", "accent")
+    return bg == "dark"
 
 
 def resolve_color(role, bg):
@@ -87,8 +101,6 @@ def resolve_color(role, bg):
     if role == "strong":
         return WHITE if dark else CHARCOAL
     if role == "body":
-        if bg == "accent":
-            return CHALK
         return TEXT_BODY_ON_DARK if dark else TEXT_BODY_ON_LIGHT
     if role == "muted":
         return TEXT_MUTED_ON_DARK if dark else TEXT_MUTED_ON_LIGHT
@@ -174,7 +186,22 @@ def measure_block(block):
         # Рамка-пруф в потоке: высота рамки задаётся явно (или дефолт). Подпись живёт
         # ВНУТРИ рамки (нижняя полоса) — отдельной высоты не добавляет.
         return float(block.get("height", _SHOT_DEFAULT_H))
+    if t == "kpi_row":
+        # Цифра (kpi, одна строка) + подпись (small, переносится). Высота — по самой
+        # высокой подписи в СВОЕЙ колонке (ширины колонок — по цифрам, см. _kpi_columns).
+        widths = _kpi_columns(block)
+        kpi_h = TYPE["kpi"]["size"] * TYPE["kpi"]["lh"] * LINE_BASE
+        label_h = max(measure(item["label"], "small", cw)
+                      for item, cw in zip(block["items"], widths))
+        return kpi_h + _KPI_LABEL_GAP + label_h
     raise ValueError(f"неизвестный тип блока: {t!r}")
+
+
+def _kpi_columns(block):
+    """Ширины колонок KPI-ряда: каждая — по СВОЕЙ цифре одной строкой, но не уже
+    _KPI_MIN_COL (подписи нужно где жить)."""
+    return [max(text_line_width(item["value"], "kpi"), _KPI_MIN_COL)
+            for item in block["items"]]
 
 
 # --------------------------------------------------------------- отрисовка блока
@@ -194,9 +221,43 @@ def _draw_text(c, paras, role, x, y, w, color, count_size=True):
     c.ink(x, y, ink_w, h, kind='text')
     if count_size:
         c.sizes.append(TYPE[role]["size"])
-    if color == SALAT:
-        c.accents += 1
+    c.count_accent(color, TYPE[role]["size"])
     return h
+
+
+def _draw_accent_heading(c, block, x, y, w, bg):
+    """Заголовок с акцент-словом (CC-10): подстрока `accent` — Light Italic зелёным,
+    остальное — обычное начертание роли. Слова автора не меняются (accent ⊂ text —
+    иначе сборка падает: композитор сослался на несуществующую подстроку)."""
+    from .brand import rich_text_block
+
+    role = block["role"]
+    text = block["text"]
+    accent = block["accent"]
+    idx = text.find(accent)
+    if idx < 0:
+        raise CompositionError(
+            f"{c.name}: accent-слово {accent!r} не является подстрокой заголовка — "
+            f"акцент указывает НА слова автора, не заменяет их."
+        )
+    base_color = resolve_color(block.get("color") or "strong", bg)
+    accent_color = resolve_color("accent", bg)
+
+    segments = []
+    if idx > 0:
+        segments.append((text[:idx], None, base_color))
+    segments.append((accent, dict(ACCENT_FACE), accent_color))
+    if idx + len(accent) < len(text):
+        segments.append((text[idx + len(accent):], None, base_color))
+
+    # Замер — шрифтом роли на весь текст: Light Italic уже, чем bold, оценка сверху —
+    # безопасно для полей (перелёт словится раньше, чем случится).
+    h = measure(text, role, w)
+    rich_text_block(c.slide, segments, role, x, y, w, h + 4)
+    ink_w = min(w, text_width(text, role, w))
+    c.ink(x, y, ink_w, h, kind='text')
+    c.sizes.append(TYPE[role]["size"])
+    c.count_accent(accent_color, TYPE[role]["size"])
 
 
 def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
@@ -206,6 +267,9 @@ def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
 
     if t in ("eyebrow", "heading", "number"):
         role = "eyebrow" if t == "eyebrow" else block["role"]
+        if t == "heading" and block.get("accent"):
+            _draw_accent_heading(c, block, x, y, w, bg)
+            return
         # eyebrow — кикер-метка: инкает (воздух/поля) и может быть акцентом, но в СРАВНЕНИЕ
         # доминанты не входит (как исключён из verbatim). Иначе слайд «кикер + абзац» ложно
         # падает: 14px против 20px = 1.4x. Доминанту задают заголовки/цифры/текст, не метка.
@@ -279,6 +343,28 @@ def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
             x, w = MARGIN, SLIDE_W - 2 * MARGIN
         h = float(block.get("height", _SHOT_DEFAULT_H))
         _draw_shot(c, block, x, y, w, h, bg, photos_dir, missing)
+        return
+
+    if t == "kpi_row":
+        # KPI-ряд (CC-10): колонки по цифрам (см. _kpi_columns). Ряд шире блока —
+        # дефект вёрстки (₽/млн уехали бы) — роняем с внятной причиной, а не рисуем криво.
+        items = block["items"]
+        widths = _kpi_columns(block)
+        total = sum(widths) + _KPI_COL_GUTTER * (len(items) - 1)
+        if total > w + 1:
+            raise CompositionError(
+                f'{c.name}: KPI-ряд шире блока на {total - w:.0f} px '
+                f'({len(items)} цифр): меньше цифр в ряду ИЛИ короче значения.'
+            )
+        value_color = color  # роль блока (деф. strong); зелёная цифра = акцент-масса
+        label_color = resolve_color("muted", bg)
+        kpi_h = TYPE["kpi"]["size"] * TYPE["kpi"]["lh"] * LINE_BASE
+        xx = x
+        for item, cw in zip(items, widths):
+            _draw_text(c, item["value"], "kpi", xx, y, cw + 8, value_color)
+            _draw_text(c, item["label"], "small", xx, y + kpi_h + _KPI_LABEL_GAP, cw,
+                       label_color, count_size=False)
+            xx += cw + _KPI_COL_GUTTER
         return
 
     raise ValueError(f"неизвестный тип блока: {t!r}")
@@ -371,6 +457,21 @@ def _is_out_of_flow(block):
 
 # --------------------------------------------------------------------- слайд
 
+_MARK_PATH = Path(__file__).resolve().parent / "assets" / "mark_pale.png"
+# Пропорции знака святы: 589x451 (брендбук). Ширину задаём — высота следует.
+_MARK_AR = 451 / 589
+
+
+def _place_mark(slide):
+    slide.shapes.add_picture(
+        str(_MARK_PATH),
+        px(SLIDE_W - _MARK_WIDTH * 0.82),
+        px(SLIDE_H - _MARK_WIDTH * _MARK_AR * 0.72),
+        px(_MARK_WIDTH),
+        px(_MARK_WIDTH * _MARK_AR),
+    )
+
+
 def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
     bg = slide_spec["bg"]
     anchor = slide_spec["anchor"]
@@ -379,6 +480,11 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     background(slide, prs, BG_FILL[bg])
     c = Canvas(slide, f"слайд {index:02d} ({bg})")
+
+    # CC-10: деликатный знак-паттерн — фон-ТЕКСТУРА (бледный, в правом-нижнем углу,
+    # частично на вылет). НЕ инкается: это не контент, воздух он не ест.
+    if slide_spec.get("mark"):
+        _place_mark(slide)
 
     flow = [b for b in blocks if not _is_out_of_flow(b)]
     oof = [b for b in blocks if _is_out_of_flow(b)]
@@ -476,14 +582,19 @@ def deck_warnings(spec):
     warnings = []
     slides = spec.get("slides", [])
 
-    # 1) ≤2 базовых фона + акцент как пунктуация. «Базовый» = встречается на ≥2 слайдах;
-    #    единичный accent/chalk — это разрыв-пунктуация, в счёт основ не идёт.
+    # 1) ≤2 базовых фона. «Базовый» = встречается на ≥2 слайдах; единичный — пунктуация.
     bg_counts = Counter(s.get("bg") for s in slides)
     base = sorted(bg for bg, n in bg_counts.items() if n >= 2)
     if len(base) > _MAX_BASE_BACKGROUNDS:
         warnings.append(
             f"Фонов-основ {len(base)} ({', '.join(base)}) — методология рекомендует ≤2 базовых "
-            "фона + акцент как пунктуацию. Свести ритм к двум основным."
+            "фона + пунктуацию. Свести ритм к двум основным."
+        )
+    # 1b) CC-10: тёмный — редкий драматичный ход. Больше одного dark — прошлый язык.
+    if bg_counts.get("dark", 0) > 1:
+        warnings.append(
+            f"Тёмных слайдов {bg_counts['dark']} — светлый язык позволяет максимум один "
+            "(финал/CTA). Остальные перевести на light/chalk."
         )
 
     # 2) Единая шкала крупных цифр. numberRole уже ограничен схемой (hero|display), но

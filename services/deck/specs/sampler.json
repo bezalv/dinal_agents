@@ -42,6 +42,20 @@
           { "label": "Проверка", "text": "Боль сформулирована одним предложением; названа целевая метрика." }
         ] }
       ]
+    },
+    {
+      "bg": "light",
+      "anchor": "top",
+      "mark": true,
+      "blocks": [
+        { "type": "eyebrow", "text": "Визуальный язык v3", "color": "accent", "gap": 24 },
+        { "type": "heading", "role": "h2", "text": "Статистика живёт KPI-рядом", "accent": "KPI-рядом", "color": "strong", "span": 9, "gap": 40 },
+        { "type": "kpi_row", "span": 12, "items": [
+          { "value": "95", "label": "сделок закрыты преждевременно" },
+          { "value": "13%", "label": "доля от всех отказов" },
+          { "value": "6,56 млн ₽", "label": "сумма найденных потерь" }
+        ] }
+      ]
     }
   ]
 }
