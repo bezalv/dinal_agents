@@ -54,12 +54,14 @@ from .layout import (
     decor_items,
     kpi_columns as _kpi_columns,
     kpi_gutter as _kpi_gutter,
+    kpi_role as _kpi_role,
     layout_issues,
     shot_caption_h as _shot_caption_h,
     measure_block,
     measure_paras as _measure_paras,
     resolve_layout,
     resolve_zones,
+    set_photos_dir,
     steps_geometry,
 )
 
@@ -281,7 +283,10 @@ def _render_block(c, block, rect, bg, photos_dir, missing, extra_field_gap=0.0):
         # KPI-ряд (CC-10): колонки по цифрам (см. _kpi_columns). Ряд шире блока —
         # дефект вёрстки (₽/млн уехали бы) — роняем с внятной причиной, а не рисуем криво.
         items = block["items"]
-        widths = _kpi_columns(block, w)
+        # Ступень кегля выбирает ЗАМЕР (Ф5): ряд из трёх длинных сумм не помещался при 88
+        # и ронял слайд — теперь движок спускается на ступень сам, не трогая слова автора.
+        kpi_r = _kpi_role(block, w)
+        widths = _kpi_columns(block, w, role=kpi_r)
         gutter = _kpi_gutter(block, w)
         total = sum(widths) + gutter * (len(items) - 1)
         if total > w + 1:
@@ -291,10 +296,10 @@ def _render_block(c, block, rect, bg, photos_dir, missing, extra_field_gap=0.0):
             )
         value_color = color  # роль блока (деф. strong); зелёная цифра = акцент-масса
         label_color = resolve_color("muted", bg)
-        kpi_h = TYPE["kpi"]["size"] * TYPE["kpi"]["lh"] * LINE_BASE
+        kpi_h = TYPE[kpi_r]["size"] * TYPE[kpi_r]["lh"] * LINE_BASE
         xx = x
         for item, cw in zip(items, widths):
-            _draw_text(c, item["value"], "kpi", xx, y, cw + 8, value_color)
+            _draw_text(c, item["value"], kpi_r, xx, y, cw + 8, value_color)
             _draw_text(c, item["label"], "small", xx, y + kpi_h + _KPI_LABEL_GAP, cw,
                        label_color, count_size=False)
             xx += cw + gutter
@@ -497,6 +502,9 @@ def validate_slide(slide_spec, index, total, photos_dir=None):
     prs = Presentation()
     prs.slide_width, prs.slide_height = px(SLIDE_W), px(SLIDE_H)
     missing: list[str] = []
+    # Геометрия рамки-пруфа зависит от ПРОПОРЦИЙ скриншота, а путь к нему знает только
+    # вызывающий: сообщаем его единому источнику геометрии до расчёта раскладки.
+    set_photos_dir(photos_dir or ".")
     _render_slide(prs, slide_spec, index, total, photos_dir or ".", missing)
     return missing
 
@@ -582,6 +590,7 @@ def render(spec, out_path, photos_dir=None):
     """
     validate_spec(spec)
     photos_dir = photos_dir or "."
+    set_photos_dir(photos_dir)
     missing: list[str] = []
 
     prs = Presentation()

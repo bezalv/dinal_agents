@@ -37,6 +37,8 @@ SHOT_CAPTION_GAP = 8
 # Right-зона: рамка НЕ во всю рабочую высоту (стена 35% чернил валит воздух на любом
 # живом слайде), а ~60% по центру — как в эталоне sell-04. Калибровано на primary CC-06.
 SHOT_RIGHT_DEFAULT_H = 360
+# Ниже этого рамка перестаёт читаться как пруф и превращается в полоску.
+SHOT_MIN_H = 150
 
 # KPI-ряд (CC-10): колонка = ширина СВОЕЙ цифры одной строкой (мин. KPI_MIN_COL).
 KPI_LABEL_GAP = 10
@@ -132,6 +134,27 @@ def steps_geometry(x, w):
     return text_x, text_w, num_w
 
 
+# Ступени кегля KPI-ряда от крупной к мелкой. Ряд обязан поместиться целиком: цифра,
+# у которой «млн ₽» уехало на вторую строку, — не цифра, а мусор.
+KPI_ROLES = ("kpi", "kpi-sm", "kpi-xs")
+
+
+def kpi_role(block, w=None):
+    """Ступень кегля, при которой ряд помещается в отведённую ширину.
+
+    Крупная ступень — всегда предпочтительна: цифры и должны быть героями слайда.
+    Мельче спускаемся, только если иначе ряд не влезает, и никогда не режем содержимое —
+    решение целиком в типографике движка, слова автора неприкосновенны.
+    """
+    if w is None:
+        return KPI_ROLES[0]
+    for role in KPI_ROLES:
+        cols = kpi_columns(block, w, role=role)
+        if sum(cols) + KPI_COL_GUTTER * (len(cols) - 1) <= w:
+            return role
+    return KPI_ROLES[-1]
+
+
 def kpi_gutter(block, w=None):
     """Зазор между колонками KPI: базовый + свободный остаток ряда, но не больше потолка."""
     if w is None:
@@ -145,7 +168,7 @@ def kpi_gutter(block, w=None):
     return min(KPI_COL_GUTTER_MAX, KPI_COL_GUTTER + free / (len(cols) - 1))
 
 
-def kpi_columns(block, w=None):
+def kpi_columns(block, w=None, role=None):
     """Ширины колонок KPI-ряда.
 
     База — своя цифра одной строкой (не уже KPI_MIN_COL). Ф3: СВОБОДНЫЙ ОСТАТОК ряда
@@ -156,7 +179,8 @@ def kpi_columns(block, w=None):
     Раздача идёт ТОЛЬКО из остатка, поэтому ряд не может стать шире блока — расширение
     подписей физически не способно превратиться в переполнение.
     """
-    base = [max(text_line_width(item["value"], "kpi"), KPI_MIN_COL) for item in block["items"]]
+    role = role or kpi_role(block, w)
+    base = [max(text_line_width(item["value"], role), KPI_MIN_COL) for item in block["items"]]
     if w is None:
         return base
     free = w - sum(base) - KPI_COL_GUTTER * (len(base) - 1)
@@ -170,6 +194,54 @@ def kpi_columns(block, w=None):
         return base
     share = min(1.0, free / total_need)
     return [b + n * share for b, n in zip(base, need)]
+
+
+def image_aspect(source, photos_dir=None):
+    """Пропорция картинки (ширина/высота) или None, если файл недоступен.
+
+    Геометрия рамки-пруфа обязана знать форму того, что в неё кладут: реальные скриншоты
+    ДИНАЛа широкие (медиана 1.86, встречаются и 3:1), а зоны спроектированы почти
+    квадратными. Вписывание `contain` в такую зону оставляло до 60% рамки белым полем —
+    картинка выглядела крошечной не из-за размера зоны, а из-за её формы.
+    """
+    if not source:
+        return None
+    from pathlib import Path as _Path
+    path = _Path(photos_dir or _PHOTOS_DIR[0]) / _Path(source).name
+    if not path.is_file():
+        return None
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            w, h = im.size
+        return w / h if h else None
+    except Exception:  # noqa: BLE001 — битый файл не должен ронять раскладку
+        return None
+
+
+# Каталог фото для замера пропорций. Задаётся рендером на время сборки: геометрия
+# считается до отрисовки, а путь к скринам знает только вызывающий.
+_PHOTOS_DIR = ["."]
+
+
+def set_photos_dir(path):
+    _PHOTOS_DIR[0] = path or "."
+
+
+def shot_frame_h(block, w, zone_h=None, photos_dir=None):
+    """Высота РАМКИ под скриншот: по пропорции самого скриншота, но не выше зоны.
+
+    Рамка перестаёт быть коробкой фиксированной формы и становится оправой по размеру
+    картины. Скриншота нет (или он ещё не скачан) — работает прежняя явная высота.
+    """
+    explicit = block.get("height")
+    ar = image_aspect(block.get("source"), photos_dir)
+    if ar is None:
+        return float(explicit if explicit is not None else SHOT_DEFAULT_H)
+    inner = w - 2 * SHOT_PAD
+    h = inner / ar + 2 * SHOT_PAD
+    cap = zone_h if zone_h is not None else float(explicit or SHOT_DEFAULT_H) * 2
+    return max(SHOT_MIN_H, min(h, cap))
 
 
 def shot_caption_h(block, w):
@@ -226,10 +298,10 @@ def measure_block(block, w):
         # image в потоке (region flow / отсутствует, без bleed) — высота задаётся явно.
         return float(block.get("height", 240))
     if t == "shot":
-        # Рамка-пруф: высота рамки задаётся явно (или дефолт). Ф3: подпись переехала
-        # НАРУЖУ (под рамку) и теперь добавляет высоту — внутри рамки она отъедала
-        # место у самого скриншота и читалась как часть интерфейса на картинке.
-        return float(block.get("height", SHOT_DEFAULT_H)) + shot_caption_h(block, w)
+        # Рамка-пруф: высота по ПРОПОРЦИИ скриншота (Ф5) — оправа по размеру картины,
+        # а не коробка постоянной формы. Ф3: подпись переехала НАРУЖУ (под рамку) и
+        # добавляет высоту — внутри рамки она отъедала место у самого скриншота.
+        return shot_frame_h(block, w) + shot_caption_h(block, w)
     if t == "hairline":
         return HAIRLINE_H
     if t == "cta":
@@ -238,8 +310,9 @@ def measure_block(block, w):
         return measure(block["text"], CTA_ROLE, cta_width(block, w) - 2 * CTA_PAD_X) \
             + 2 * CTA_PAD_Y
     if t == "kpi_row":
-        widths = kpi_columns(block, w)
-        kpi_h = TYPE["kpi"]["size"] * TYPE["kpi"]["lh"] * LINE_BASE
+        role = kpi_role(block, w)
+        widths = kpi_columns(block, w, role=role)
+        kpi_h = TYPE[role]["size"] * TYPE[role]["lh"] * LINE_BASE
         label_h = max(measure(item["label"], "small", cw)
                       for item, cw in zip(block["items"], widths))
         return kpi_h + KPI_LABEL_GAP + label_h
@@ -267,7 +340,12 @@ def out_of_flow_rect(block):
         w = SLIDE_W - MARGIN - x
         # h — высота ВСЕГО юнита (рамка + подпись под ней): по нему центрируется зона,
         # иначе подпись, выехавшая наружу в Ф3, сдвигала бы оптический центр вниз.
-        h = float(block.get("height", SHOT_RIGHT_DEFAULT_H)) + shot_caption_h(block, w)
+        # Ф5: высота рамки — по пропорции скриншота и здесь тоже. Прежние фиксированные
+        # 360 px делали из широкого дашборда полоску в белом поле. Потолок считается ЗА
+        # ВЫЧЕТОМ подписи: иначе вертикальная картинка (бывают и такие) распирает юнит
+        # выше рабочей области и слайд вылетает за верхнее поле.
+        cap_h = shot_caption_h(block, w)
+        h = shot_frame_h(block, w, zone_h=SLIDE_H - 2 * MARGIN - cap_h) + cap_h
         y = MARGIN + (SLIDE_H - 2 * MARGIN - h) / 2
         return x, y, w, h
     # image: full — весь холст, right (или bleed без региона) — правая зона до края.
@@ -339,6 +417,16 @@ ARCHETYPES = {
                   ("main", (MARGIN, 200, 736, 380), "content")],
         "anchor": "bottom",
     },
+    # ДОСКА: заголовок узкой полосой сверху, широкий скриншот во всю ширину под ним.
+    # Медиана пропорций реальных скринов — 1.86, то есть почти все они широкие: в боковой
+    # зоне (1.20) такая картинка вырождается в полоску среди белого поля, а во всю ширину
+    # читается целиком. Это не «ещё один макет», а единственная форма, в которой широкий
+    # пруф вообще виден.
+    "board": {
+        "slots": [("head", (MARGIN, 88, _W - 2 * MARGIN, 150), "content"),
+                  ("media", (MARGIN, 268, _W - 2 * MARGIN, 380), "content")],
+        "anchor": "top",
+    },
     # цифра-герой во весь слайд + подпись
     "full-number": {
         "slots": [("main", (MARGIN, 200, _W - 2 * MARGIN, 320), "content")],
@@ -364,6 +452,7 @@ ALLOWED_OVERLAP = {
 # Деградация архетипа при переполнении (ремонт, Фаза 4). Дно — всегда `flow`:
 # худший исход свободных композиций обязан быть равен сегодняшнему качеству.
 ARCHETYPE_FALLBACK = {
+    "board": "split",
     "backdrop-number": "full-number",
     "full-number": "flow",
     "panel": "split",
@@ -459,9 +548,13 @@ def _stack_items(blocks, zone):
     # (320px) рассчитана на поток, и в зоне 480px скриншот висел маленьким прямоугольником
     # посреди пустоты — ручной ряд B на том же слайде отдаёт скрину всю зону. В `main`
     # это правило НЕ действует: там рамка во всю высоту превращается в стену чернил.
-    if len(blocks) == 1 and zone.slot == "aside" and blocks[0]["type"] == "shot" \
+    if len(blocks) == 1 and zone.slot in ("aside", "media") and blocks[0]["type"] == "shot" \
             and "height" not in blocks[0]:
-        heights[0] = zone.h
+        # Заполняем зону, но НЕ выше собственной пропорции скриншота: растянутая рамка
+        # снова превращается в белое поле вокруг узкой картинки.
+        cap = shot_frame_h(blocks[0], widths[0], zone_h=zone.h) \
+            + shot_caption_h(blocks[0], widths[0])
+        heights[0] = min(zone.h, cap)
     gaps = [b.get("gap", 0) for b in blocks]
     stack_h = sum(heights) + sum(gaps[:-1])
 

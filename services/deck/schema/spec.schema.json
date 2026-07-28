@@ -800,7 +800,8 @@
         "panel",
         "kpi-band",
         "backdrop-number",
-        "full-number"
+        "full-number",
+        "board"
       ]
     },
     "slot": {
@@ -809,7 +810,8 @@
         "aside",
         "head",
         "kpi",
-        "foot"
+        "foot",
+        "media"
       ]
     },
     "layoutParams": {

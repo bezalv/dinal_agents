@@ -206,12 +206,20 @@ _OVERLOADED_LIST = {"bg": "light", "anchor": "top", "blocks": [
 
 
 def test_build_deck_fails_with_slide_id_after_attempts(monkeypatch, tmp_path):
-    deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED), _valid_slide("Три")]}
+    # CC-12 Ф5: перегруз ТРЕМЯ ЗАГОЛОВКАМИ теперь чинится понижением подчинённых ролей
+    # (доминанта остаётся крупной) — поэтому «неразложимым» здесь служит сплошной абзац:
+    # ролей для понижения у него нет, делить нечего, ужимать нечего. Сборка обязана
+    # упасть честно и назвать слайд, а не молча отдать сломанную колоду.
+    unfixable = {"bg": "light", "anchor": "top", "blocks": [
+        {"type": "heading", "role": "h2", "text": "Заголовок", "gap": 24},
+        {"type": "text", "role": "lead", "content": "Сплошной абзац без единой точки "
+                                                    "разрыва, который невозможно ни "
+                                                    "поделить, ни ужать. " * 40},
+    ]}
+    deck = {"slides": [_valid_slide("Раз"), dict(unfixable), _valid_slide("Три")]}
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
     monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
-    # пересборка возвращает всё тот же перегруженный слайд; ремонт (CC-08) тоже не разобьёт
-    # неразбиваемый заголовочный перегруз без списков -> честный DeckBuildError.
-    monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [dict(_OVERLOADED)])
+    monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [dict(unfixable)])
     with pytest.raises(build_mod.DeckBuildError, match="слайд 2"):
         build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
 

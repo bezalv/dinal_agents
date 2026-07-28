@@ -87,7 +87,8 @@ def test_legacy_right_region_does_not_bypass_the_media_slot():
     item = next(it for it in resolve_layout(applied) if it.block["type"] == "shot")
     assert item.kind == "flow", "рамка обязана лечь в зону, а не мимо потока"
     aside = resolve_zones(applied)["aside"]
-    assert item.x == pytest.approx(aside.x) and item.h == pytest.approx(aside.h)
+    assert item.x == pytest.approx(aside.x)
+    assert item.h <= aside.h, "рамка живёт внутри зоны (высоту диктует пропорция скрина)"
 
 
 def test_fields_fill_the_media_zone_when_there_is_no_media():

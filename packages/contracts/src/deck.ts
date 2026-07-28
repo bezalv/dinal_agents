@@ -36,11 +36,12 @@ export const deckArchetypeSchema = z.enum([
   'kpi-band',        // три полосы: заголовок / ряд цифр / подвал
   'backdrop-number', // гигантская бледная цифра-подложка + контент поверх
   'full-number',     // цифра-герой во весь слайд
+  'board',           // заголовок сверху, широкий скриншот во всю ширину под ним
 ])
 
 // Именованные зоны архетипа, куда кладётся блок. Декоративные зоны (плита, глиф) сюда
 // НЕ входят: блок спеки всегда контент, пометить свой текст подложкой нельзя.
-export const deckSlotSchema = z.enum(['main', 'aside', 'head', 'kpi', 'foot'])
+export const deckSlotSchema = z.enum(['main', 'aside', 'head', 'kpi', 'foot', 'media'])
 
 // Узкие параметры архетипа. `ratio` — ЗАКРЫТЫЙ набор: доля разделителя это дизайн-решение,
 // а не ручка с плавным значением.
@@ -269,6 +270,7 @@ export const ARCHETYPE_SLOTS: Record<DeckArchetype, DeckSlot[]> = {
   'kpi-band': ['head', 'kpi', 'foot'],
   'backdrop-number': ['main'],
   'full-number': ['main'],
+  board: ['head', 'media'],
 }
 
 export const deckSpecSchema = z.strictObject({

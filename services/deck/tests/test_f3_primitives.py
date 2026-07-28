@@ -179,12 +179,32 @@ def test_kpi_column_grows_for_a_long_label_but_row_never_overflows():
     assert total <= w + 0.5, "раздача идёт только из свободного остатка — ряд не переполняется"
 
 
-def test_kpi_row_that_cannot_fit_is_rejected_loudly():
+def test_kpi_row_steps_down_instead_of_dying(monkeypatch):
+    """Ф5: три длинные суммы не помещались при кегле 88, движок ронял слайд, и лечила это
+    ДОРОГАЯ пересборка у модели. Теперь ступень кегля подбирается замером — бесплатно и
+    не трогая ни одного слова автора."""
     block = {"type": "kpi_row", "items": [
-        {"value": "1" + NNBSP + "132" + NNBSP + "269" + RUB, "label": "раз"},
-        {"value": "2" + NNBSP + "132" + NNBSP + "269" + RUB, "label": "два"},
-        {"value": "3" + NNBSP + "132" + NNBSP + "269" + RUB, "label": "три"},
+        {"value": "89,8" + NNBSP + "млн" + NNBSP + RUB, "label": "потерянных возможностей"},
+        {"value": "13" + NNBSP + "млн" + NNBSP + RUB, "label": "заморожено в сделках"},
+        {"value": "106 сделок", "label": "проиграны по вине менеджера"},
     ]}
+    assert layout.kpi_role(block, 1136) != "kpi", "при 88 px этот ряд не помещается"
+    cols = layout.kpi_columns(block, 1136)
+    assert sum(cols) + layout.KPI_COL_GUTTER * (len(cols) - 1) <= 1136
+    render_mod.validate_slide(_slide({"type": "heading", "role": "h3", "text": "Где утекают"},
+                                     block), 2, 5, ".")
+
+
+def test_kpi_row_that_cannot_fit_at_any_size_is_still_rejected_loudly():
+    """Ступени кегля — не индульгенция: ряд, не влезающий даже мелким, обязан ронять
+    сборку, а не рисоваться с оторванным «₽»."""
+    block = {"type": "kpi_row", "items": [
+        {"value": "1" + NNBSP + "132" + NNBSP + "269" + NNBSP + RUB, "label": "раз"},
+        {"value": "2" + NNBSP + "132" + NNBSP + "269" + NNBSP + RUB, "label": "два"},
+        {"value": "3" + NNBSP + "132" + NNBSP + "269" + NNBSP + RUB, "label": "три"},
+        {"value": "4" + NNBSP + "132" + NNBSP + "269" + NNBSP + RUB, "label": "четыре"},
+    ]}
+    assert layout.kpi_role(block, 1136) == layout.KPI_ROLES[-1], "спустились до дна шкалы"
     with pytest.raises(brand.CompositionError, match="KPI-ряд шире блока"):
         render_mod.validate_slide(_slide(block), 2, 5, ".")
 
@@ -201,11 +221,20 @@ def test_bottom_anchor_actually_puts_content_on_the_floor():
     assert item.y + item.h == pytest.approx(zone.y + zone.h), "контент стоит на полу зоны"
 
 
-def test_shot_in_media_slot_fills_it_but_not_in_main():
-    aside = _slide({"type": "shot", "slot": "aside", "source": "x.png", "caption": "подпись"},
-                   layout="panel")
-    item = [it for it in layout.resolve_layout(aside) if it.block["type"] == "shot"][0]
-    assert item.h == pytest.approx(layout.resolve_zones(aside)["aside"].h)
+def test_shot_in_media_slot_fills_it_only_up_to_its_own_aspect():
+    """Ф5: рамка заполняет медиа-зону, но не выше СОБСТВЕННОЙ пропорции скриншота.
+    Растянутая до зоны рамка снова превращается в белое поле вокруг узкой картинки."""
+    layout.set_photos_dir(str(_ROOT / "tests" / "fixtures" / "photos"))
+    try:
+        wide = _slide({"type": "shot", "slot": "aside", "source": "wide_dashboard.png"},
+                      layout="panel")
+        item = [it for it in layout.resolve_layout(wide) if it.block["type"] == "shot"][0]
+        zone_h = layout.resolve_zones(wide)["aside"].h
+        assert item.h < zone_h, "широкий скрин не обязан занимать зону по высоте"
+        inner = item.w - 2 * layout.SHOT_PAD
+        assert item.h == pytest.approx(inner / (1600 / 600) + 2 * layout.SHOT_PAD, abs=1)
+    finally:
+        layout.set_photos_dir(".")
 
     flow = _slide({"type": "shot", "source": "x.png"})
     item2 = [it for it in layout.resolve_layout(flow) if it.block["type"] == "shot"][0]

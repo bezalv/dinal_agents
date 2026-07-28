@@ -171,6 +171,12 @@ TYPE = {
     # кегля (методология CC-07); (б) канонический слайд «h2-заголовок + KPI-ряд» держит
     # доминанту ровно 2.0× (88/44). При 76 такой слайд валился на 1.7×.
     'kpi':     dict(size=88, weight='extrabold', lh=1.0, spc=-10, caps=False),
+    # Ступени KPI-цифры (Ф5). Ряд из трёх длинных сумм («89,8 млн ₽» = 451 px каждая)
+    # физически не помещается в 1136 px при кегле 88 — движок ронял слайд, и лечила это
+    # ДОРОГАЯ пересборка у модели. Ступень вниз решает ту же задачу бесплатно и не трогая
+    # ни одного слова автора; выбор ступени — по замеру, а не по вкусу (см. layout.kpi_role).
+    'kpi-sm':  dict(size=72, weight='extrabold', lh=1.0, spc=-10, caps=False),
+    'kpi-xs':  dict(size=58, weight='extrabold', lh=1.0, spc=-8, caps=False),
     'body':    dict(size=22, weight='regular', lh=1.45, spc=0, caps=False),
     'small':   dict(size=17, weight='regular', lh=1.4, spc=0, caps=False),
     'eyebrow': dict(size=14, weight='medium', lh=1.2, spc=160, caps=True),

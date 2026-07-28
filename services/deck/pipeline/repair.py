@@ -106,10 +106,37 @@ def _simpler_archetypes(slide):
         nxt = ARCHETYPE_FALLBACK.get(nxt)
 
 
+def _lower_subordinates(slide):
+    """Понизить все заголовки, КРОМЕ самого крупного (CC-12 Ф5).
+
+    Слайд-раздел «01 / Название» приходил с парой hero(150) + display(92): по правилу
+    «размер = важность» это 1.6x вместо 2.0x, и слайд падал. Прежняя компактизация
+    понижала ВСЕ заголовки разом, сохраняя ту же пропорцию, — и не помогала никогда.
+    Понижать надо подчинённое, а не доминанту: тогда иерархия появляется, а не сдвигается.
+    """
+    ranked = [b for b in slide["blocks"]
+              if b.get("type") in ("heading", "number") and b.get("role") in _HROLE_ORDER]
+    if len(ranked) < 2:
+        return
+    top = min(_HROLE_ORDER.index(b["role"]) for b in ranked)
+    for steps in (1, 2):
+        v = copy.deepcopy(slide)
+        for b in v["blocks"]:
+            if b.get("type") not in ("heading", "number"):
+                continue
+            if b.get("role") not in _HROLE_ORDER:
+                continue
+            if _HROLE_ORDER.index(b["role"]) == top:
+                continue  # доминанту не трогаем — она и есть главная мысль
+            _lower(b, steps)
+        yield v
+
+
 def _compaction_variants(slide):
     """От слабой к сильной компактизации: as-is, затем понижение ролей + ужатие gaps.
     Для слайдов с right-рамкой каждая ступень идёт и в варианте «левая колонка»."""
     bases = [slide]
+    bases.extend(_lower_subordinates(slide))
     bases.extend(_simpler_archetypes(slide))
     if _has_right_shot(slide):
         bases.append(_left_column(slide))

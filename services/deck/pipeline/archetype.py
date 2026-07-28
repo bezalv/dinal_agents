@@ -24,10 +24,12 @@
 """
 import copy
 
-from engine.brand import CompositionError, text_line_width
+from engine.brand import (
+    MARGIN, SLIDE_W, TYPE, CompositionError, text_line_width,
+)
 from engine.layout import (
-    ARCHETYPE_FALLBACK, ARCHETYPE_SLOTS, SPLIT_RATIOS, layout_issues, resolve_layout,
-    resolve_zones,
+    ARCHETYPE_FALLBACK, ARCHETYPE_SLOTS, SPLIT_RATIOS, image_aspect, kpi_role,
+    layout_issues, resolve_layout, resolve_zones,
 )
 from engine.render import validate_slide
 
@@ -38,6 +40,11 @@ MAX_RUN = 3
 # Число из ≤ этого числа знаков — НАВИГАЦИОННОЕ («01», «03»), а не величина. Оно про
 # «где мы в рассказе», и его место — гигантская подложка раздела, а не строка текста.
 NAV_NUMBER_LEN = 3
+
+# Пропорция, с которой скриншот считается ШИРОКИМ и требует полной ширины слайда.
+# Медиана реальных скринов ДИНАЛа — 1.86, боковая зона имеет 1.20: всё, что заметно
+# шире зоны, в ней «худеет» до полоски.
+WIDE_IMAGE_AR = 1.7
 
 # Блоки, которые всегда уезжают в медиа-зону, если архетип её имеет.
 _MEDIA_TYPES = ("shot", "image")
@@ -92,11 +99,30 @@ class Shape:
 
     @property
     def nav_number(self):
-        """Навигационный номер раздела («01»), если он на слайде есть."""
+        """Навигационный номер раздела («01»), если он на слайде есть.
+
+        Ищем и среди `number`, и среди КРУПНЫХ заголовков: живой композитор оформляет
+        «01» то числом, то заголовком, и от этого выбора смысл слайда не меняется —
+        а правило, смотревшее только на `number`, теряло целый архетип раздела.
+        """
         for b in self.numbers:
             text = (b.get("text") or "").strip()
             if text and len(text) <= NAV_NUMBER_LEN:
                 return text
+        for b in self.headings:
+            text = (b.get("text") or "").strip()
+            if (text.isdigit() and len(text) <= NAV_NUMBER_LEN
+                    and b.get("role") in ("hero", "display")):
+                return text
+        return None
+
+    @property
+    def media_aspect(self):
+        """Пропорция первого скриншота слайда — форма картинки, а не её тема."""
+        for b in self.media:
+            ar = image_aspect(b.get("source"))
+            if ar:
+                return ar
         return None
 
     @property
@@ -135,6 +161,14 @@ def candidates_for(shape):
                 f"плита выделяет цифру, пруф живёт в своей зоне")
 
     if shape.media:
+        # Форма САМОГО скриншота решает, куда его класть. Широкий пруф (медиана реальных
+        # скринов — 1.86) в боковой зоне (1.20) вырождается в полоску среди белого поля:
+        # ему нужна полная ширина. Узкий/квадратный, наоборот, нормально живёт сбоку.
+        ar = shape.media_aspect
+        if ar and ar >= WIDE_IMAGE_AR:
+            return (["board", "split", "flow"],
+                    f"широкий скриншот ({ar:.1f}:1): в боковой зоне он превратится в "
+                    f"полоску — отдаём ему всю ширину под заголовком")
         return (["split", "panel", "flow"],
                 "скриншот при тексте: медиа-зона напротив колонки текста")
 
@@ -179,6 +213,15 @@ def _params_for(archetype, shape):
     return params
 
 
+def _before_kpi(slide, block):
+    """Стоит ли блок ДО ряда цифр в исходном порядке автора."""
+    blocks = slide["blocks"]
+    kpi_i = next((i for i, b in enumerate(blocks) if b.get("type") == "kpi_row"), None)
+    if kpi_i is None:
+        return False
+    return blocks.index(block) < kpi_i
+
+
 def _assign_slots(slide, archetype, shape):
     """Разложить блоки по именованным зонам архетипа. Без этого шага архетип
     бессмыслен: всё уедет в слот по умолчанию и композиция схлопнется в поток."""
@@ -188,8 +231,9 @@ def _assign_slots(slide, archetype, shape):
     # десятки слайдов подряд) не имела ни одного альтернативного архетипа и ложилась
     # сплошным потоком. Разбор в правой зоне — не трюк ради разнообразия: служебные поля
     # рядом с мыслью читаются как её расшифровка, а не как продолжение текста.
+    media_slot = "aside" if "aside" in slots else ("media" if "media" in slots else None)
     aside_type = None
-    if "aside" in slots:
+    if media_slot:
         types_present = [b.get("type") for b in slide["blocks"]]
         if any(t in _MEDIA_TYPES for t in types_present):
             aside_type = _MEDIA_TYPES
@@ -211,19 +255,23 @@ def _assign_slots(slide, archetype, shape):
             block.pop("span", None)
 
         if aside_type and t in aside_type:
-            block["slot"] = "aside"
+            block["slot"] = media_slot
             # `region: right` — легаси-способ вынести скрин вправо (CC-06) МИМО потока.
             # В архетипе с медиа-зоной это делает сама зона, а два механизма разом
             # дают рамку, нарисованную по старым координатам в обход слота.
             if block.get("region") == "right":
                 block.pop("region")
         elif archetype == "kpi-band":
+            # Полосы идут по ПОРЯДКУ рассказа: всё, что автор поставил ДО ряда цифр, —
+            # это подводка (шапка), после — вывод (подвал). Раньше сюда смотрел только
+            # ТИП блока, и лид-абзац из подводки уезжал в подвал к выводу: подвал
+            # переполнялся, а шапка пустовала.
             if t == "kpi_row":
                 block["slot"] = "kpi"
             elif t in _HEAD_TYPES:
                 block["slot"] = "head"
             else:
-                block["slot"] = "foot"
+                block["slot"] = "head" if _before_kpi(slide, block) else "foot"
 
 
 def _fit_ratio(slide, archetype, shape):
@@ -256,10 +304,43 @@ def _fit_ratio(slide, archetype, shape):
     return SPLIT_RATIOS[-1]
 
 
+# Потолок роли заголовка внутри архетипа. Это свойство ФОРМЫ, а не текста: в полосе
+# высотой 155 px заголовок кеглем 92 занимает три строки и вываливается за неё вместе
+# со всей полосой. Композитор масштаб не выбирает — зона его и диктует.
+_HEADING_CAP = {"kpi-band": "h2", "board": "h2"}
+_HEADING_ORDER = ["hero", "display", "h1", "h2", "h3"]
+
+
+def _cap_headings(slide, archetype):
+    cap = _HEADING_CAP.get(archetype)
+    if not cap:
+        return
+    if archetype == "kpi-band":
+        # На слайде-полосе доминанта — ЦИФРЫ, заголовок им подчинён. Поэтому его кегль
+        # следует за фактической ступенью ряда: три длинные суммы спускаются до 58 px,
+        # и заголовок 44 px даёт иерархию 1.3x вместо 2.0x — слайд без главного.
+        row = next((b for b in slide["blocks"] if b.get("type") == "kpi_row"), None)
+        if row is not None:
+            zone_w = SLIDE_W - 2 * MARGIN
+            size = TYPE[kpi_role(row, zone_w)]["size"]
+            for role in _HEADING_ORDER:
+                if TYPE[role]["size"] * 2 <= size:
+                    cap = role
+                    break
+            else:
+                cap = _HEADING_ORDER[-1]
+    limit = _HEADING_ORDER.index(cap)
+    for b in slide["blocks"]:
+        if b.get("type") == "heading" and b.get("role") in _HEADING_ORDER:
+            if _HEADING_ORDER.index(b["role"]) < limit:
+                b["role"] = cap
+
+
 def apply_archetype(slide, archetype, shape):
     """Копия слайда с проставленным архетипом, слотами и параметрами."""
     out = copy.deepcopy(slide)
     out["layout"] = archetype
+    _cap_headings(out, archetype)
     params = _params_for(archetype, shape)
     ratio = _fit_ratio(out, archetype, shape)
     if ratio is not None:
@@ -323,9 +404,9 @@ def _fits(slide, archetype, shape, index, total, photos_dir):
     # Смысловая планка: в главной зоне обязано остаться СОДЕРЖАНИЕ, а не один кикер.
     # Если весь контент уехал в правую зону, слева получается пустая колонка с меткой —
     # формально валидная композиция, глазами — брошенный слайд.
-    if "aside" in ARCHETYPE_SLOTS[archetype]:
+    if {"aside", "media"} & set(ARCHETYPE_SLOTS[archetype]):
         main_types = {b.get("type") for b in trial["blocks"]
-                      if b.get("slot") not in ("aside",)}
+                      if b.get("slot") not in ("aside", "media")}
         if not (main_types - {"eyebrow", "rule", "hairline"}):
             return False
 
