@@ -186,6 +186,29 @@ def test_repair_tries_a_simpler_archetype_before_cutting_the_text():
     assert list(_simpler_archetypes(_slide(HEAD, layout="flow"))) == [], "дну падать некуда"
 
 
+def test_repair_does_not_squeeze_air_it_did_not_have_to(tmp_path):
+    """CC-13 Ф0: понижение роли и урезание воздуха — ДВЕ ручки, а не одна ступень.
+
+    Раньше они были связаны: слайду, которому хватало понижения заголовка, доставался
+    заодно gap 12, и он выходил заметно плотнее, чем та же починка у модели. Сверка
+    гейта Ф0 поймала это на всех восьми починенных слайдах.
+    """
+    from pipeline.repair import repair_slide
+
+    slide = _slide(
+        {"type": "heading", "role": "hero", "text": "Крупный заголовок слайда", "gap": 40},
+        {"type": "text", "role": "body",
+         "content": "Пояснительный абзац, который вместе с гигантским заголовком "
+                    "выталкивает слайд за нижнее поле.", "gap": 40},
+        {"type": "text", "role": "body", "content": "И ещё один короткий абзац."},
+    )
+    fixed = repair_slide(slide, 2, 5, ".")[0]
+    gaps = [b.get("gap") for b in fixed["blocks"] if "gap" in b]
+    assert fixed["blocks"][0]["role"] != "hero", "роль заголовка обязана понизиться"
+    assert min(gaps) >= 20, \
+        f"воздух не должен резаться до предела, когда хватило понижения роли: {gaps}"
+
+
 def test_pipeline_applies_archetypes_after_number_typography():
     """Порядок важен: выбор смотрит на финальный текст и его РЕАЛЬНУЮ ширину (у сумм
     она меняется после типографики чисел)."""

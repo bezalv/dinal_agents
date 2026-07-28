@@ -125,6 +125,16 @@ def test_compose_passes_prior_error_into_first_prompt(monkeypatch):
 
 from pipeline import build as build_mod  # noqa: E402
 
+# CC-13 Ф0: перегруз ЗАГОЛОВКАМИ движок чинит сам (понижает подчинённые роли), поэтому
+# для проверки платного пути нужен слайд, который ремонту не поддаётся: сплошной абзац —
+# ролей для понижения нет, делить нечего, ужимать нечего.
+_UNREPAIRABLE = {"bg": "light", "anchor": "top", "blocks": [
+    {"type": "heading", "role": "h2", "text": "Заголовок", "gap": 24},
+    {"type": "text", "role": "lead",
+     "content": "Сплошной абзац без единой точки разрыва, который нельзя ни поделить, "
+                "ни ужать. " * 40},
+]}
+
 _OVERLOADED = {"bg": "dark", "anchor": "center", "blocks": [
     {"type": "heading", "role": "hero", "text": "Очень длинный тяжёлый заголовок в много строк подряд", "span": 10, "gap": 40},
     {"type": "heading", "role": "display", "text": "И крупный подзаголовок для перегруза центра слайда", "span": 10, "gap": 40},
@@ -141,9 +151,36 @@ def _valid_slide(txt):
     ]}
 
 
+def test_engine_repairs_for_free_instead_of_paying_for_a_recompose(monkeypatch, tmp_path):
+    """CC-13 Ф0, ГЛАВНОЕ: то, что движок умеет починить сам, не должно стоить денег.
+
+    До этой правки порядок был обратным — две платные пересборки, и лишь потом ремонт.
+    За три живых прогона Ф5 ремонт не вызвался НИ РАЗУ, а 60% бюджета ушло на работу,
+    которую код делает даром.
+    """
+    deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED), _valid_slide("Три")]}
+    monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
+    paid = []
+    monkeypatch.setattr(build_mod, "recompose_slide",
+                        lambda *a, **k: paid.append(1) or [_valid_slide("Платно")])
+
+    usage = {}
+    result = build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), usage)
+    assert not paid, "перегруженный заголовками слайд обязан чиниться движком, а не деньгами"
+    assert not usage.get("cost_rub"), "прогон не должен стоить ничего"
+
+    stats = result["build_stats"]
+    assert stats["slides_repaired"] == 1 and stats["slides_recomposed"] == 0
+    assert stats["free_rate"] == 1.0, "вся колода закрыта бесплатно"
+    assert stats["composer_clean_rate"] < 1.0, \
+        "но чистота композитора обязана остаться НИЖЕ единицы: модель отдала брак, " \
+        "и ремонт не должен закрывать эту цель за неё"
+
+
 def test_build_deck_per_slide_retry_fixes_only_failing_slide(monkeypatch, tmp_path):
     good1, good3 = _valid_slide("Первый раздел"), _valid_slide("Третий раздел")
-    deck = {"slides": [good1, dict(_OVERLOADED), good3]}
+    deck = {"slides": [good1, dict(_UNREPAIRABLE), good3]}
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
     monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)  # Фаза A вне этого теста
 
@@ -171,7 +208,9 @@ def test_build_deck_per_slide_retry_fixes_only_failing_slide(monkeypatch, tmp_pa
 
 def test_build_deck_split_grows_deck(monkeypatch, tmp_path):
     # Пересборка РАЗБИВАЕТ упавший слайд на два — колода растёт, соседи целы.
-    deck = {"slides": [_valid_slide("Раз"), dict(_OVERLOADED), _valid_slide("Три")]}
+    # Слайд взят неремонтируемый: иначе движок починит его бесплатно и до пересборки
+    # дело не дойдёт (CC-13 Ф0).
+    deck = {"slides": [_valid_slide("Раз"), dict(_UNREPAIRABLE), _valid_slide("Три")]}
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
     monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
     monkeypatch.setattr(build_mod, "recompose_slide",

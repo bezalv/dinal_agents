@@ -96,6 +96,12 @@ def finish_deck(spec, mode, out_pptx, photos_dir, usage,
     детерминированный ремонт (CC-08) не помог.
     """
     slides = list(spec["slides"])
+    # Две РАЗНЫЕ метрики (CC-13 Ф0). «Чистота» — сколько слайдов композитор отдал готовыми;
+    # это качество МОДЕЛИ. «Закрыто бесплатно» — сколько не потребовало денег; это ДЕНЬГИ.
+    # Складывать их в одно число нельзя: тогда ремонт молча закрывает цель за композитора,
+    # и деградацию модели никто не заметит.
+    stats = {"slides_clean": 0, "slides_repaired": 0, "slides_recomposed": 0,
+             "repair_calls": 0, "recompose_calls": 0}
 
     # Идём по позициям. Упавший слайд пересобираем В ИЗОЛЯЦИИ: результат — 1 или 2 слайда
     # (разбивка при переполнении), вклеиваем на место позиции — соседи не двигаются логически,
@@ -108,35 +114,58 @@ def finish_deck(spec, mode, out_pptx, photos_dir, usage,
             total = len(slides)
             try:
                 validate_slide(slides[i], i + 1, total, photos_dir)
+                if repaired:
+                    stats["slides_repaired"] += 1
+                elif attempts:
+                    stats["slides_recomposed"] += 1
+                else:
+                    stats["slides_clean"] += 1
                 break
             except CompositionError as exc:
-                if attempts >= per_slide_attempts:
-                    # LLM-recompose исчерпан — ДЕТЕРМИНИРОВАННЫЙ last-resort ремонт (CC-08):
-                    # компактизация (роль заголовка + gaps), при перегрузе — разбивка на 2.
-                    # Слова автора целы (режем/переносим, не переписываем). Гарантирует сборку.
-                    if repaired:
-                        raise DeckBuildError(
-                            f"слайд {i + 1}/{total}: ремонт не разложил в дизайн-код. {exc}"
-                        )
+                # СНАЧАЛА БЕСПЛАТНО (CC-13 Ф0). Порядок был обратным: две платные пересборки
+                # у модели, и лишь потом детерминированный ремонт. Из-за этого за три живых
+                # прогона Ф5 ремонт не вызвался НИ РАЗУ — модель всегда успевала раньше, и
+                # 60% бюджета уходило на то, что движок делает даром. Ремонт к тому же
+                # усилился в CC-12 (лестница архетипов, подчинённые заголовки, ступени KPI).
+                if not repaired:
                     try:
+                        stats["repair_calls"] += 1
                         new_slides = repair_slide(slides[i], i + 1, total, photos_dir)
-                    except RepairFailed as rexc:
-                        raise DeckBuildError(str(rexc)) from rexc
-                    slides[i:i + 1] = format_numbers_in_slides(new_slides)
-                    repaired = True
-                    continue  # перепроверить slides[i] (первый отремонтированный) при живом total
+                    except RepairFailed:
+                        pass  # не справился — платим модели, это её случай
+                    else:
+                        slides[i:i + 1] = format_numbers_in_slides(new_slides)
+                        repaired = True
+                        continue  # перепроверить slides[i] при живом total
+                if attempts >= per_slide_attempts:
+                    raise DeckBuildError(
+                        f"слайд {i + 1}/{total}: ни ремонт, ни {attempts} пересборок "
+                        f"не разложили слайд в дизайн-код. {exc}"
+                    )
                 attempts += 1
+                stats["recompose_calls"] += 1
                 new_slides = recompose_slide(
                     slides[i], str(exc), _deck_context(slides), i + 1, total,
                     mode=mode, usage_out=usage,
                 )
                 new_slides = format_numbers_in_slides(new_slides)  # та же типографика на пересборке
                 slides[i:i + 1] = new_slides  # вклейка 1–2 слайдов на место упавшего
+                repaired = False  # у нового слайда свои дефекты — ремонт снова в игре
         i += 1
 
     _dump(debug_dir, "final_spec.json", {"slides": slides})
+    total = len(slides)
+    stats["slides_total"] = total
+    # Чистота композитора — качество МОДЕЛИ. Бесплатно закрытые — ДЕНЬГИ.
+    stats["composer_clean_rate"] = stats["slides_clean"] / total if total else 0.0
+    stats["free_rate"] = ((stats["slides_clean"] + stats["slides_repaired"]) / total
+                          if total else 0.0)
+    _dump(debug_dir, "build_stats.json", stats)
+
     # Финальный рендер — авторитетная проверка всей колоды с корректным total у каждого слайда.
-    return render({"slides": slides}, out_pptx, photos_dir=photos_dir)
+    result = render({"slides": slides}, out_pptx, photos_dir=photos_dir)
+    result["build_stats"] = stats
+    return result
 
 
 def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,

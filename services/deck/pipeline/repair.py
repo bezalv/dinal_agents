@@ -142,7 +142,20 @@ def _compaction_variants(slide):
         bases.append(_left_column(slide))
     for base in bases:
         yield base
-    for steps, gapcap in ((1, 24), (2, 16), (3, 12)):
+
+    # Понижение ролей и урезание воздуха — ДВЕ РАЗНЫЕ ручки (CC-13 Ф0).
+    # Раньше они были связаны в одну ступень ((1,24), (2,16), (3,12)): слайду, которому
+    # хватало понижения роли на три ступени, заодно доставался gap 12 — и он выходил
+    # заметно плотнее, чем та же починка у модели (она оставляла 24–40). Сверка гейта
+    # Ф0 показала это на всех восьми починенных слайдах.
+    # Перебираем по возрастанию УЩЕРБА: сначала слабое понижение при щедром воздухе.
+    ladder = sorted(
+        ((steps, gapcap) for steps in (0, 1, 2, 3) for gapcap in (40, 28, 20, 12)),
+        key=lambda sg: sg[0] * 2 + (40, 28, 20, 12).index(sg[1]),
+    )
+    for steps, gapcap in ladder:
+        if steps == 0 and gapcap == 40:
+            continue  # это и есть исходный слайд, он уже отдан выше
         for base in bases:
             v = copy.deepcopy(base)
             for b in v["blocks"]:
