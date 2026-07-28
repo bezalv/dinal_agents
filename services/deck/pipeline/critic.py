@@ -29,6 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import get_api_key, get_base_url  # noqa: E402
 
 DEFAULT_CRITIC_MODEL = "google/gemini-2.5-flash"
+# Без явной базы клиент уходит в OpenAI и получает 401 на ключе Polza — первый прогон
+# гейта Ф1 сгорел ровно на этом.
+DEFAULT_BASE_URL = "https://polza.ai/api/v1"
 _PROMPT_PATH = Path(__file__).resolve().parent.parent / "critic_system_prompt.md"
 
 # Классы дефектов, которые критик вправе вернуть. Чужой класс — сигнал, что модель
@@ -39,17 +42,30 @@ SEVERITIES = ("major", "minor")
 SOFFICE = os.environ.get("SOFFICE_BIN") or r"C:\Program Files\LibreOffice\program\soffice.exe"
 
 
+# Картинка в запросе — это сотни килобайт: ответ приходит заметно дольше текстового.
+# Без явного таймаута и повтора прогон на живой сети рвётся посреди колоды, и критик
+# «молчит» не потому, что дефектов нет, а потому что до модели не дошёл.
+REQUEST_TIMEOUT = 90.0
+ATTEMPTS = 2
+
+
 def _client():
     from openai import OpenAI
-    return OpenAI(api_key=get_api_key(), base_url=get_base_url())
+    return OpenAI(api_key=get_api_key(), base_url=get_base_url() or DEFAULT_BASE_URL,
+                  timeout=REQUEST_TIMEOUT, max_retries=ATTEMPTS)
 
 
 def _prompt():
     return _PROMPT_PATH.read_text(encoding="utf-8")
 
 
-def render_slides(pptx_path, out_dir, dpi=110):
-    """pptx -> PDF -> PNG постранично. Возвращает список путей в порядке слайдов."""
+def render_slides(pptx_path, out_dir, dpi=84):
+    """pptx -> PDF -> PNG постранично. Возвращает список путей в порядке слайдов.
+
+    dpi 84 (~1120x630) — сознательный минимум: композицию, размер скриншота и вес чисел
+    на нём видно, а вес запроса вдвое меньше, чем на 110 dpi. С крупными картинками
+    ответы начинали рваться по таймауту, и критик «молчал» не потому, что дефектов нет.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run([SOFFICE, "--headless", "--convert-to", "pdf", "--outdir", str(out_dir),
