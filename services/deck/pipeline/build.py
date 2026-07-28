@@ -15,6 +15,7 @@ from pathlib import Path
 from engine.brand import CompositionError
 from engine.render import render, validate_slide, validate_spec
 
+from .archetype import assign_archetypes
 from .compose import compose, plan_outline, recompose_slide
 from .numfmt import format_numbers_in_slides, format_numbers_in_spec
 from .repair import RepairFailed, repair_slide
@@ -51,7 +52,8 @@ def _dump(debug_dir, name, obj):
         )
 
 
-def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyses=None):
+def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyses=None,
+                 photos_dir=None):
     """Фазы A+B композитора -> отформатированная валидная спека (БЕЗ рендера).
 
     Вынесено из build_deck для CC-06: `/plan` собирает спеку и раскладку скринов,
@@ -73,6 +75,14 @@ def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyse
     # и его ширину. Цифры вне сверки дословности — страж не задет (см. numfmt / test_numfmt).
     spec = format_numbers_in_spec(spec)
     _dump(debug_dir, "base_spec.json", spec)  # сохранить ДО валидации — не потерять при падении
+
+    # Композиционные архетипы (CC-12 Ф4) — ПОСЛЕ типографики: выбор смотрит на финальный
+    # текст и его реальную ширину. Каждый кандидат проверяется движком локально, поэтому
+    # шаг бесплатный и не может ухудшить слайд: не легло — остаётся сегодняшний поток.
+    spec, choices = assign_archetypes(spec, photos_dir=photos_dir or ".")
+    _dump(debug_dir, "archetypes.json", [c.as_row() for c in choices])
+    _dump(debug_dir, "spec_with_archetypes.json", spec)
+
     validate_spec(spec)  # схема всей колоды — один раз
     return spec
 
@@ -137,6 +147,7 @@ def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,
     удалось разложить (с указанием слайда и причины). usage копится по всем вызовам Polza.
     `debug_dir` (опц.) — дампы plan/base_spec/final_spec для разбора без платного повтора.
     """
-    spec = compose_spec(cleaned, photo_names, mode, usage, debug_dir=debug_dir)
+    spec = compose_spec(cleaned, photo_names, mode, usage, debug_dir=debug_dir,
+                        photos_dir=photos_dir)
     return finish_deck(spec, mode, out_pptx, photos_dir, usage,
                        per_slide_attempts=per_slide_attempts, debug_dir=debug_dir)

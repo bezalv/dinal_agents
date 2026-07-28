@@ -20,6 +20,7 @@ LLM-recompose (умный, но вероятностный) иногда не д
 import copy
 
 from engine.brand import CompositionError
+from engine.layout import ARCHETYPE_FALLBACK, ARCHETYPE_SLOTS
 from engine.render import validate_slide
 
 
@@ -77,10 +78,39 @@ def _left_column(slide):
     return v
 
 
+def _simpler_archetypes(slide):
+    """Слайд в более простых архетипах — по лестнице деградации до `flow` (CC-12 Ф4).
+
+    Ступень стоит ПЕРЕД резкой текста сознательно: если сложная композиция не сошлась,
+    честнее отдать тот же контент простой раскладке, чем ужимать кегль или делить мысль
+    надвое. Дно лестницы — сегодняшний поток, поэтому хуже, чем было до архетипов,
+    ремонт сделать не может.
+    """
+    current = slide.get("layout")
+    if not current or current == "flow":
+        return
+    seen = set()
+    nxt = ARCHETYPE_FALLBACK.get(current)
+    while nxt and nxt not in seen:
+        seen.add(nxt)
+        v = copy.deepcopy(slide)
+        v["layout"] = nxt
+        # Слоты чужого архетипа бессмысленны, а `params` подстроены под прежнюю зону.
+        allowed = set(ARCHETYPE_SLOTS.get(nxt, ()))
+        for b in v["blocks"]:
+            if b.get("slot") not in allowed:
+                b.pop("slot", None)
+        if nxt == "flow":
+            v.pop("params", None)
+        yield v
+        nxt = ARCHETYPE_FALLBACK.get(nxt)
+
+
 def _compaction_variants(slide):
     """От слабой к сильной компактизации: as-is, затем понижение ролей + ужатие gaps.
     Для слайдов с right-рамкой каждая ступень идёт и в варианте «левая колонка»."""
     bases = [slide]
+    bases.extend(_simpler_archetypes(slide))
     if _has_right_shot(slide):
         bases.append(_left_column(slide))
     for base in bases:

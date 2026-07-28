@@ -20,7 +20,7 @@ from collections import namedtuple
 
 from .brand import (
     COLUMNS, GUTTER, MARGIN, SLIDE_H, SLIDE_W, TYPE, LINE_BASE,
-    accent_segments, chrome_rects, measure, measure_rich, text_line_width,
+    accent_segments, chrome_rects, measure, measure_rich, split_words, text_line_width,
 )
 
 # --------------------------------------------------------------- ритм и отступы
@@ -515,6 +515,34 @@ def overlap_allowed(archetype, slot_a, slot_b):
     return (slot_a, slot_b) in allowed or (slot_b, slot_a) in allowed
 
 
+_TEXT_ROLE_OF = {"eyebrow": "eyebrow", "heading": None, "number": None,
+                 "text": None, "list": None}
+
+
+def _text_role(block):
+    """Роль типошкалы, которой набран блок (None — блок не текстовый)."""
+    t = block.get("type")
+    if t == "eyebrow":
+        return "eyebrow"
+    if t in ("heading", "number", "text", "list"):
+        return block.get("role")
+    return None
+
+
+def _longest_words(block):
+    """Самые длинные слова блока — кандидаты не влезть в колонку."""
+    texts = []
+    t = block.get("type")
+    if t in ("eyebrow", "heading", "number"):
+        texts = [block.get("text", "")]
+    elif t == "text":
+        texts = as_paras(block.get("content", ""))
+    elif t == "list":
+        texts = list(block.get("items", []))
+    words = [w for text in texts for w in split_words(text or "")]
+    return sorted(words, key=len, reverse=True)[:3]
+
+
 def layout_issues(slide, tolerance=6.0, index=None, total=None):
     """Геометрические претензии к слайду (CC-12 Ф2) — СПИСОК СТРОК, без исключений.
 
@@ -558,6 +586,24 @@ def layout_issues(slide, tolerance=6.0, index=None, total=None):
                 f"({item.x:.0f},{item.y:.0f},{item.w:.0f}x{item.h:.0f} против "
                 f"{z.x:.0f},{z.y:.0f},{z.w:.0f}x{z.h:.0f})"
             )
+
+    # 2b) Самое длинное СЛОВО обязано помещаться в свою колонку. Наш перенос работает
+    #     по словам и молча считает, что слово влезет; настоящий движок набора в этом
+    #     случае рвёт слово посередине («сформулирова / ть»). Дефект видно только глазами,
+    #     поэтому он и дожил до Ф4 — на узких зонах он вылезает сразу.
+    for item in items:
+        if item.kind != "flow":
+            continue
+        role = _text_role(item.block)
+        if role is None:
+            continue
+        for word in _longest_words(item.block):
+            if text_line_width(word, role) > item.w + tolerance:
+                issues.append(
+                    f"слово «{word}» шире своей колонки ({item.w:.0f} px) — движок набора "
+                    f"разорвёт его посередине"
+                )
+                break
 
     # 3) Контент не наезжает на служебный слой (лого/номер слайда). Это ровно тот
     #    дефект «лого на кнопке», который в HTML-спайке не поймал никто: chrome не в
