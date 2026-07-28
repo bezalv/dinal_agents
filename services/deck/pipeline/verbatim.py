@@ -33,6 +33,9 @@ _CONTENT_EXTRACTORS = {
     "fields": lambda b: [x for it in b.get("items", []) for x in (it.get("label", ""), it.get("text", ""))],
     # kpi_row (CC-10): значение (числа вне сверки by design) и подпись — слова автора.
     "kpi_row": lambda b: [x for it in b.get("items", []) for x in (it.get("value", ""), it.get("label", ""))],
+    # cta (CC-12): надпись на кнопке — тоже слова автора. Выглядит «интерфейсно», но это
+    # обещание клиенту: сочинить её за автора нельзя. hairline текста не несёт вовсе.
+    "cta": lambda b: [b.get("text", "")],
 }
 
 

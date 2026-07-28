@@ -59,6 +59,8 @@ def _slide_text(slide):
             parts.extend(x for it in b.get("items", []) for x in (it.get("label", ""), it.get("text", "")))
         elif t == "kpi_row":
             parts.extend(x for it in b.get("items", []) for x in (it.get("value", ""), it.get("label", "")))
+        elif t == "cta":
+            parts.append(b.get("text", ""))
     return " ".join(parts)
 
 

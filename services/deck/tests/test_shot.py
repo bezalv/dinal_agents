@@ -49,8 +49,10 @@ def test_shot_minimal_without_caption_renders(tmp_path):
 
 
 def test_shot_measures_explicit_and_default_height():
-    assert render_mod.measure_block({"type": "shot", "source": "x.png", "height": 300}) == 300.0
-    assert render_mod.measure_block({"type": "shot", "source": "x.png"}) == float(
+    # CC-12 Ф1: замер получает ширину от зоны — блок её больше не выдумывает.
+    w = 800
+    assert render_mod.measure_block({"type": "shot", "source": "x.png", "height": 300}, w) == 300.0
+    assert render_mod.measure_block({"type": "shot", "source": "x.png"}, w) == float(
         render_mod._SHOT_DEFAULT_H)
 
 
@@ -94,7 +96,10 @@ def test_text_under_right_shot_frame_raises_collision():
 def test_right_shot_default_height_is_centered_band_not_full_wall():
     # Калибровка primary CC-06: дефолтная right-рамка ~360px по центру (эталон sell-04),
     # НЕ стена во всю высоту — иначе воздух валится на любом живом слайде.
-    assert render_mod._SHOT_RIGHT_DEFAULT_H == 360
+    # CC-12: константа читается из ЕДИНОГО источника геометрии (engine/layout.py) —
+    # через рендер она была видна лишь как ре-экспорт.
+    from engine.layout import SHOT_RIGHT_DEFAULT_H
+    assert SHOT_RIGHT_DEFAULT_H == 360
 
 
 def test_text_over_bleed_photo_is_legal():

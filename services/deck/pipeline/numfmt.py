@@ -112,6 +112,8 @@ def _fmt_block(block):
         for item in block.get("items", []):
             item["value"] = format_number_text(item.get("value", ""))
             item["label"] = format_number_text(item.get("label", ""))
+    elif t == "cta":
+        block["text"] = format_number_text(block.get("text", ""))
 
 
 def format_numbers_in_slides(slides):

@@ -4,278 +4,906 @@
   "title": "ДИНАЛ — спека колоды (генеративный движок, CC-04)",
   "description": "Контракт между композитором (LLM) и движком (python-pptx). Слайд — список блоков на сетке 12 колонок, НЕ макет-шаблон. Композитор раскладывает ДОСЛОВНЫЙ текст и задаёт визуальную форму (доминанта/воздух/ритм) + цветовую РОЛЬ (не RGB). Дизайн-код гарантирует движок проверками, роняющими сборку, а не эта схема. Зеркало Zod-контракта packages/contracts/src/deck.ts — держать синхронными.",
   "type": "object",
-  "required": ["slides"],
+  "required": [
+    "slides"
+  ],
   "additionalProperties": false,
   "properties": {
     "slides": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/slide" }
+      "items": {
+        "$ref": "#/$defs/slide"
+      }
     }
   },
   "$defs": {
-    "background": { "enum": ["dark", "light", "chalk"] },
-    "anchor": { "enum": ["top", "center"] },
-    "colorRole": { "enum": ["strong", "body", "muted", "accent", "on-accent"] },
-    "headingRole": { "enum": ["hero", "display", "h1", "h2", "h3"] },
-    "textRole": { "enum": ["lead", "body", "small"] },
-    "numberRole": { "enum": ["hero", "display"] },
-    "listRole": { "enum": ["body", "lead"] },
-    "imageMode": { "enum": ["contain", "cover"] },
-    "imageRegion": { "enum": ["flow", "right", "full"] },
-    "col": { "type": "integer", "minimum": 0, "maximum": 11 },
-    "span": { "type": "integer", "minimum": 1, "maximum": 12 },
-    "gap": { "type": "number", "minimum": 0 },
+    "background": {
+      "enum": [
+        "dark",
+        "light",
+        "chalk"
+      ]
+    },
+    "anchor": {
+      "enum": [
+        "top",
+        "center",
+        "bottom"
+      ]
+    },
+    "colorRole": {
+      "enum": [
+        "strong",
+        "body",
+        "muted",
+        "accent",
+        "on-accent"
+      ]
+    },
+    "headingRole": {
+      "enum": [
+        "hero",
+        "display",
+        "h1",
+        "h2",
+        "h3"
+      ]
+    },
+    "textRole": {
+      "enum": [
+        "lead",
+        "body",
+        "small"
+      ]
+    },
+    "numberRole": {
+      "enum": [
+        "hero",
+        "display"
+      ]
+    },
+    "listRole": {
+      "enum": [
+        "body",
+        "lead"
+      ]
+    },
+    "imageMode": {
+      "enum": [
+        "contain",
+        "cover"
+      ]
+    },
+    "imageRegion": {
+      "enum": [
+        "flow",
+        "right",
+        "full"
+      ]
+    },
+    "col": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 11
+    },
+    "span": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 12
+    },
+    "gap": {
+      "type": "number",
+      "minimum": 0
+    },
     "paragraphContent": {
       "oneOf": [
-        { "type": "string" },
-        { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
       ]
     },
     "slide": {
       "type": "object",
-      "required": ["bg", "anchor", "blocks"],
+      "required": [
+        "bg",
+        "anchor",
+        "blocks"
+      ],
       "additionalProperties": false,
       "properties": {
-        "bg": { "$ref": "#/$defs/background" },
-        "anchor": { "$ref": "#/$defs/anchor" },
-        "mark": { "type": "boolean" },
+        "bg": {
+          "$ref": "#/$defs/background"
+        },
+        "anchor": {
+          "$ref": "#/$defs/anchor"
+        },
+        "mark": {
+          "type": "boolean"
+        },
         "blocks": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/block" }
+          "items": {
+            "$ref": "#/$defs/block"
+          }
+        },
+        "layout": {
+          "$ref": "#/$defs/archetype"
+        },
+        "params": {
+          "$ref": "#/$defs/layoutParams"
         }
       }
     },
     "block": {
-      "oneOf": [
-        { "$ref": "#/$defs/eyebrowBlock" },
-        { "$ref": "#/$defs/headingBlock" },
-        { "$ref": "#/$defs/textBlock" },
-        { "$ref": "#/$defs/numberBlock" },
-        { "$ref": "#/$defs/ruleBlock" },
-        { "$ref": "#/$defs/listBlock" },
-        { "$ref": "#/$defs/stepsBlock" },
-        { "$ref": "#/$defs/cardBlock" },
-        { "$ref": "#/$defs/fieldsBlock" },
-        { "$ref": "#/$defs/imageBlock" },
-        { "$ref": "#/$defs/shotBlock" },
-        { "$ref": "#/$defs/kpiRowBlock" }
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "eyebrow",
+            "heading",
+            "text",
+            "number",
+            "rule",
+            "list",
+            "steps",
+            "card",
+            "fields",
+            "image",
+            "shot",
+            "kpi_row",
+            "hairline",
+            "cta"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "eyebrow"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/eyebrowBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "heading"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/headingBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "text"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/textBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "number"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/numberBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "rule"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ruleBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "list"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/listBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "steps"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/stepsBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "card"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/cardBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "fields"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/fieldsBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "image"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/imageBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "shot"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/shotBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "kpi_row"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/kpiRowBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "hairline"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/hairlineBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "cta"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ctaBlock"
+          }
+        }
       ]
     },
     "eyebrowBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "text"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "text"
+      ],
       "properties": {
-        "type": { "const": "eyebrow" },
-        "text": { "type": "string" },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "type": {
+          "const": "eyebrow"
+        },
+        "text": {
+          "type": "string"
+        },
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "headingBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "role", "text"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "role",
+        "text"
+      ],
       "properties": {
-        "type": { "const": "heading" },
-        "role": { "$ref": "#/$defs/headingRole" },
-        "text": { "type": "string" },
-        "accent": { "type": "string", "minLength": 1 },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "type": {
+          "const": "heading"
+        },
+        "role": {
+          "$ref": "#/$defs/headingRole"
+        },
+        "text": {
+          "type": "string"
+        },
+        "accent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "textBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "role", "content"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "role",
+        "content"
+      ],
       "properties": {
-        "type": { "const": "text" },
-        "role": { "$ref": "#/$defs/textRole" },
-        "content": { "$ref": "#/$defs/paragraphContent" },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "type": {
+          "const": "text"
+        },
+        "role": {
+          "$ref": "#/$defs/textRole"
+        },
+        "content": {
+          "$ref": "#/$defs/paragraphContent"
+        },
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "numberBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "role", "text"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "role",
+        "text"
+      ],
       "properties": {
-        "type": { "const": "number" },
-        "role": { "$ref": "#/$defs/numberRole" },
-        "text": { "type": "string" },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "type": {
+          "const": "number"
+        },
+        "role": {
+          "$ref": "#/$defs/numberRole"
+        },
+        "text": {
+          "type": "string"
+        },
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "ruleBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type"],
-      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
       "properties": {
-        "type": { "const": "rule" },
-        "width": { "type": "number", "exclusiveMinimum": 0 },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "type": {
+          "const": "rule"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "listBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "role", "items"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "role",
+        "items"
+      ],
       "properties": {
-        "type": { "const": "list" },
-        "role": { "$ref": "#/$defs/listRole" },
-        "items": { "type": "array", "minItems": 1, "items": { "type": "string" } },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "type": {
+          "const": "list"
+        },
+        "role": {
+          "$ref": "#/$defs/listRole"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "stepsBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "items"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
       "properties": {
-        "type": { "const": "steps" },
+        "type": {
+          "const": "steps"
+        },
         "items": {
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "object",
-            "required": ["num", "text"],
+            "required": [
+              "num",
+              "text"
+            ],
             "additionalProperties": false,
             "properties": {
-              "num": { "type": "string" },
-              "text": { "type": "string" }
+              "num": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
             }
           }
         },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "cardBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "paras"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "paras"
+      ],
       "properties": {
-        "type": { "const": "card" },
-        "paras": { "type": "array", "minItems": 1, "items": { "type": "string" } },
-        "role": { "$ref": "#/$defs/textRole" },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "type": {
+          "const": "card"
+        },
+        "paras": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "role": {
+          "$ref": "#/$defs/textRole"
+        },
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "fieldsBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "items"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
       "properties": {
-        "type": { "const": "fields" },
+        "type": {
+          "const": "fields"
+        },
         "items": {
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "object",
-            "required": ["label", "text"],
+            "required": [
+              "label",
+              "text"
+            ],
             "additionalProperties": false,
             "properties": {
-              "label": { "type": "string" },
-              "text": { "type": "string" }
+              "label": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
             }
           }
         },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
-      }
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "imageBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "source", "mode"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "source",
+        "mode"
+      ],
       "properties": {
-        "type": { "const": "image" },
-        "source": { "type": "string", "minLength": 1 },
-        "mode": { "$ref": "#/$defs/imageMode" },
+        "type": {
+          "const": "image"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "$ref": "#/$defs/imageMode"
+        },
         "focus": {
           "type": "array",
           "minItems": 2,
           "maxItems": 2,
           "prefixItems": [
-            { "type": "number", "minimum": 0, "maximum": 1 },
-            { "type": "number", "minimum": 0, "maximum": 1 }
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
           ],
           "items": false
         },
-        "height": { "type": "number", "exclusiveMinimum": 0 },
-        "bleed": { "type": "boolean" },
-        "region": { "$ref": "#/$defs/imageRegion" },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" }
-      }
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "bleed": {
+          "type": "boolean"
+        },
+        "region": {
+          "$ref": "#/$defs/imageRegion"
+        }
+      },
+      "unevaluatedProperties": false
     },
     "shotBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "source"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "source"
+      ],
       "properties": {
-        "type": { "const": "shot" },
-        "source": { "type": "string", "minLength": 1 },
-        "caption": { "type": "string" },
-        "region": { "$ref": "#/$defs/imageRegion" },
-        "height": { "type": "number", "exclusiveMinimum": 0 },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" }
-      }
+        "type": {
+          "const": "shot"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "caption": {
+          "type": "string"
+        },
+        "region": {
+          "$ref": "#/$defs/imageRegion"
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "unevaluatedProperties": false
     },
     "kpiRowBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
       "type": "object",
-      "required": ["type", "items"],
-      "additionalProperties": false,
+      "required": [
+        "type",
+        "items"
+      ],
       "properties": {
-        "type": { "const": "kpi_row" },
+        "type": {
+          "const": "kpi_row"
+        },
         "items": {
           "type": "array",
           "minItems": 2,
           "maxItems": 4,
           "items": {
             "type": "object",
-            "required": ["value", "label"],
+            "required": [
+              "value",
+              "label"
+            ],
             "additionalProperties": false,
             "properties": {
-              "value": { "type": "string", "minLength": 1 },
-              "label": { "type": "string", "minLength": 1 }
+              "value": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         },
-        "col": { "$ref": "#/$defs/col" },
-        "span": { "$ref": "#/$defs/span" },
-        "gap": { "$ref": "#/$defs/gap" },
-        "color": { "$ref": "#/$defs/colorRole" }
+        "color": {
+          "$ref": "#/$defs/colorRole"
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "archetype": {
+      "enum": [
+        "flow",
+        "hero",
+        "split",
+        "panel",
+        "kpi-band",
+        "backdrop-number",
+        "full-number"
+      ]
+    },
+    "slot": {
+      "enum": [
+        "main",
+        "aside",
+        "head",
+        "kpi",
+        "foot"
+      ]
+    },
+    "layoutParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "side": {
+          "enum": [
+            "left",
+            "right"
+          ]
+        },
+        "ratio": {
+          "enum": [
+            40,
+            45,
+            50
+          ]
+        },
+        "fill": {
+          "enum": [
+            "chalk",
+            "dark"
+          ]
+        },
+        "glyph": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3
+        },
+        "mark": {
+          "enum": [
+            "none",
+            "corner",
+            "bleed"
+          ]
+        }
       }
+    },
+    "gridFields": {
+      "type": "object",
+      "properties": {
+        "col": {
+          "$ref": "#/$defs/col"
+        },
+        "span": {
+          "$ref": "#/$defs/span"
+        },
+        "gap": {
+          "$ref": "#/$defs/gap"
+        },
+        "slot": {
+          "$ref": "#/$defs/slot"
+        }
+      }
+    },
+    "hairlineBlock": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "hairline"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "ctaBlock": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "cta"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
+      "unevaluatedProperties": false
     }
   }
 }

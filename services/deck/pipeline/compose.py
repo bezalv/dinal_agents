@@ -316,6 +316,15 @@ def compose(text, photos=None, mode="live", prior_error=None, model=None,
                 if verbose:
                     print("[compose] ВНИМАНИЕ: остаточная дословность — возвращаю валидную спеку.")
                 return valid_spec
+            # Schema salvage (CC-12 Ф0): одна ошибка в ОДНОМ блоке из девяноста не должна
+            # убивать весь job. Если спека разобралась как JSON и её ошибки локализованы в
+            # НЕОБЯЗАТЕЛЬНЫХ полях, эти поля вырезаются на затронутых слайдах — слайд
+            # деградирует в базовую раскладку, но колода собирается. Худший исход — вчерашнее
+            # качество, а не смерть прогона.
+            if spec is not None:
+                salvaged = _salvage_spec(spec, validator, verbose=verbose)
+                if salvaged is not None:
+                    return salvaged
             raise RuntimeError(
                 f"Композитор вернул невалидный JSON дважды.\n{problem}\n\nОтвет:\n{content[:1500]}"
             )
@@ -326,6 +335,54 @@ def compose(text, photos=None, mode="live", prior_error=None, model=None,
         messages.append({"role": "user", "content":
             f"{problem}\n\nВерни ТОЛЬКО исправленный JSON по схеме, без markdown-ограждений "
             f"и пояснений. Сохрани все слова сотрудника дословно."})
+
+
+# Необязательные поля, которые можно СНЯТЬ, чтобы спасти колоду (CC-12 Ф0).
+# Обязательные поля (type/text/items/role/bg/anchor/blocks) не трогаем никогда: их
+# удаление — это потеря слов автора либо заведомо невалидная спека.
+_SALVAGEABLE_SLIDE_KEYS = ("mark",)
+_SALVAGEABLE_BLOCK_KEYS = ("accent", "col", "span", "gap", "color", "region", "height",
+                           "focus", "bleed", "mode", "caption", "width")
+
+
+def _salvage_spec(spec, validator, verbose=False):
+    """Снять необязательные поля с НЕВАЛИДНЫХ мест и вернуть спеку, если она стала валидной.
+
+    Возвращает None, если спасти не удалось (тогда вызывающий честно падает).
+    """
+    import copy as _copy
+
+    salvaged = _copy.deepcopy(spec)
+    slides = salvaged.get("slides")
+    if not isinstance(slides, list) or not slides:
+        return None
+
+    # Слайды, к которым относятся ошибки схемы (путь вида ['slides', 3, 'blocks', 1, ...]).
+    touched = set()
+    for err in validator.iter_errors(salvaged):
+        path = list(err.path)
+        if len(path) >= 2 and path[0] == "slides" and isinstance(path[1], int):
+            touched.add(path[1])
+    if not touched:
+        return None
+
+    for idx in touched:
+        if idx >= len(slides) or not isinstance(slides[idx], dict):
+            continue
+        slide = slides[idx]
+        for key in _SALVAGEABLE_SLIDE_KEYS:
+            slide.pop(key, None)
+        for block in slide.get("blocks", []):
+            if isinstance(block, dict):
+                for key in _SALVAGEABLE_BLOCK_KEYS:
+                    block.pop(key, None)
+
+    if any(validator.iter_errors(salvaged)):
+        return None
+    if verbose:
+        print(f"[compose] schema salvage: сняты необязательные поля на слайдах "
+              f"{sorted(i + 1 for i in touched)} — колода спасена вместо падения job")
+    return salvaged
 
 
 def _recompose_user_message(slide_spec, error, deck_context, index, total):

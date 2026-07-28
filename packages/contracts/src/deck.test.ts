@@ -104,6 +104,31 @@ describe('deck contract', () => {
     expect(() => deckBlockSchema.parse({ type: 'kpi_row', items: [{ value: '95' }, { value: '13%' }] })).toThrow()
   })
 
+  test('cta carries author words, hairline carries none (CC-12)', () => {
+    expect(deckBlockSchema.parse({ type: 'cta', text: 'Разобрать вашу воронку' })).toBeTruthy()
+    // Пустая кнопка бессмысленна: надпись — это обещание клиенту, её нельзя не задать.
+    expect(() => deckBlockSchema.parse({ type: 'cta', text: '' })).toThrow()
+    expect(deckBlockSchema.parse({ type: 'hairline', slot: 'foot' })).toBeTruthy()
+    // Отбивка — чистая графика: текста у неё нет и быть не может.
+    expect(() => deckBlockSchema.parse({ type: 'hairline', text: 'итог' })).toThrow()
+  })
+
+  test('layout params expose named knobs only — never coordinates', () => {
+    expect(
+      deckSpecSchema.parse({
+        slides: [{ ...validDeck.slides[0], layout: 'panel', params: { ratio: 45, fill: 'chalk' } }],
+      }),
+    ).toBeTruthy()
+    // Доля разделителя — закрытый набор дизайн-решений, а не плавная ручка.
+    expect(() =>
+      deckSpecSchema.parse({ slides: [{ ...validDeck.slides[0], layout: 'panel', params: { ratio: 43 } }] }),
+    ).toThrow()
+    // Координат в контракте не существует — выдумать положение зоны нечем.
+    expect(() =>
+      deckSpecSchema.parse({ slides: [{ ...validDeck.slides[0], layout: 'panel', params: { x: 120 } }] }),
+    ).toThrow()
+  })
+
   test('rejects an unknown anchor', () => {
     expect(() => deckSpecSchema.parse({ slides: [{ ...validDeck.slides[0], anchor: 'middle' }] })).toThrow()
   })

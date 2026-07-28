@@ -1,0 +1,674 @@
+"""
+ДИНАЛ · геометрия слайда — ЕДИНСТВЕННЫЙ источник координат (CC-12 Ф1).
+
+Зачем отдельный модуль. Раньше геометрия была ПОБОЧНЫМ ЭФФЕКТОМ рисования: `render`
+считал y на ходу, а проверки смотрели на то, что успело осесть в `Canvas.boxes`. Пока
+раскладка была одним вертикальным потоком, это сходилось. Со свободными зонами так жить
+нельзя: рисование и проверки начали бы считать координаты каждый по-своему, и в момент
+расхождения было бы не понять, кто прав.
+
+Поэтому: здесь считается ВСЯ геометрия (зоны + прямоугольник каждого блока), а рисование
+(`render.py`), проверки (`Canvas`), дек-предупреждения и ремонт читают ОДИН и тот же
+результат `resolve_layout()`. Модуль намеренно не знает про python-pptx — только числа и
+замер шрифтом (Pillow через `brand.measure`).
+
+Фаза 1: единственный архетип — `flow` (сегодняшний одноколоночный поток), поэтому числа
+обязаны совпадать с прежними ПОБИТНО (гейт: geometry-дамп trakt/sampler, diff = 0).
+Архетипы и слоты приходят в Фазе 2 — здесь для них уже готова форма (`Zone.slot/layer`).
+"""
+from collections import namedtuple
+
+from .brand import (
+    COLUMNS, GUTTER, MARGIN, SLIDE_H, SLIDE_W, TYPE, LINE_BASE,
+    accent_segments, chrome_rects, measure, measure_rich, text_line_width,
+)
+
+# --------------------------------------------------------------- ритм и отступы
+# Межпараграфный и пошаговый ритм (px). Живут здесь, потому что участвуют в ЗАМЕРЕ,
+# а не в рисовании: высота блока обязана считаться одинаково для рендера и проверок.
+PARA_GAP = 10
+STEP_ROW_GAP = 32
+CARD_PAD = 24
+
+# shot (CC-06) — рамка-пруф под приложенный скриншот.
+SHOT_PAD = 16
+SHOT_DEFAULT_H = 320
+SHOT_CAPTION_GAP = 8
+# Right-зона: рамка НЕ во всю рабочую высоту (стена 35% чернил валит воздух на любом
+# живом слайде), а ~60% по центру — как в эталоне sell-04. Калибровано на primary CC-06.
+SHOT_RIGHT_DEFAULT_H = 360
+
+# KPI-ряд (CC-10): колонка = ширина СВОЕЙ цифры одной строкой (мин. KPI_MIN_COL).
+KPI_LABEL_GAP = 10
+KPI_COL_GUTTER = 48
+# Ф3: остаток ряда уходит в ЗАЗОРЫ (до этого потолка). Две цифры с фиксированным зазором
+# 48px слипались в левой трети слайда, оставляя треть холста пустой, — в ручном ряду B
+# цифры разнесены. Потолок нужен, чтобы пара коротких чисел не разъехалась по углам.
+KPI_COL_GUTTER_MAX = 96
+KPI_MIN_COL = 150
+# Ф3: подпись тоже имеет право на ширину. Цель — уместить метку в ДВЕ строки
+# (`/2` + запас на неровный разрыв): в ручном ряду B колонка «95 / сделок закрыты
+# преждевременно» шире своей цифры втрое — ширину там держит подпись, а не число.
+KPI_LABEL_LINES = 2
+KPI_LABEL_SLACK = 1.15
+
+# Волосяная линия-разделитель (Ф3): толщина строго 1px — это отбивка, не полоса-акцент
+# (`rule`). Salat-полоса кричит, волосяная линия молчит и просто делит смысл.
+HAIRLINE_H = 1.0
+
+# Кнопка-плашка (Ф3). Паддинги из ручного ряда B (30x72 в 1920 -> 20x48 в нашем холсте).
+CTA_ROLE = "lead"
+CTA_PAD_X = 48
+CTA_PAD_Y = 20
+# Запас на расхождение замера с реальным движком набора: без него надпись, ровно равная
+# внутренней ширине плашки, срывается на вторую строку и обрезается по высоте кнопки.
+CTA_SAFETY = 6
+
+# Знак-паттерн (CC-10): бледный фирменный знак в правом-нижнем углу, частично на вылет.
+MARK_WIDTH = 430
+MARK_AR = 451 / 589  # пропорции знака святы (брендбук)
+# Ф3: у знака ДВА режима. `bleed` — крупный, в обрез (титул: знак работает фоном-текстурой).
+# `corner` — небольшой, целиком в поле (слайд-раздел: знак ставит точку, а не заливает угол).
+MARK_CORNER_WIDTH = 140
+MARK_CORNER_INSET = 80
+
+# labeled-строки (fields) — закон близости: метка липнет к своему тексту, разные поля
+# разведены крупным воздухом; остаток высоты зоны растягивает межполевые интервалы.
+FIELD_LABEL_GAP = 6
+FIELD_ROW_GAP = 28
+FIELD_TEXT_ROLE = "body"
+FIELD_STRETCH_CAP = 72
+
+# --------------------------------------------------------------------- структуры
+
+# Зона — прямоугольник со своим якорем и слоем. Фаза 1: у слайда ровно одна зона `main`.
+Zone = namedtuple("Zone", "slot x y w h layer anchor")
+
+# Item — блок спеки с посчитанной геометрией. `declared` = объявленный бокс (по нему
+# считается containment), `extra` — параметры укладки, зависящие от зоны (растяжка fields).
+Item = namedtuple("Item", "block x y w h zone kind extra")
+
+
+def work_rect():
+    """Рабочая зона слайда — внутри полей."""
+    return MARGIN, MARGIN, SLIDE_W - 2 * MARGIN, SLIDE_H - 2 * MARGIN
+
+
+def zone_grid(zone_w):
+    """Локальная 12-колоночная сетка ВНУТРИ зоны. Для зоны шириной с рабочую область
+    числа тождественны глобальной сетке `brand.col()` — это и держит гейт побитности."""
+    return (zone_w - (COLUMNS - 1) * GUTTER) / COLUMNS
+
+
+def block_xw(block, zone):
+    """Прямоугольник блока по горизонтали: col/span ЛОКАЛЬНЫ к зоне."""
+    col_i = block.get("col", 0)
+    span = block.get("span", COLUMNS - col_i)
+    local_col_w = zone_grid(zone.w)
+    x = zone.x + col_i * (local_col_w + GUTTER)
+    w = span * local_col_w + (span - 1) * GUTTER
+    return x, w
+
+
+def as_paras(content):
+    return content if isinstance(content, (list, tuple)) else [content]
+
+
+def measure_paras(paras, role, w):
+    """Высота блока из нескольких абзацев: сумма замеров + межпараграфный ритм."""
+    if not paras:
+        return 0.0
+    return sum(measure(p, role, w) for p in paras) + PARA_GAP * (len(paras) - 1)
+
+
+def steps_geometry(x, w):
+    """Геометрия шага ОТНОСИТЕЛЬНО бокса блока: узкая колонка номера слева, текст с
+    отступом в 2 локальные колонки. Раньше считалось от абсолютных полей слайда — в
+    зоне уже 487px такой шаг ломался и в замере, и в отрисовке."""
+    local_col_w = zone_grid(w)
+    text_x = x + 2 * (local_col_w + GUTTER)
+    text_w = (COLUMNS - 4) * local_col_w + (COLUMNS - 5) * GUTTER
+    num_w = min(150, 2 * local_col_w + GUTTER)
+    return text_x, text_w, num_w
+
+
+def kpi_gutter(block, w=None):
+    """Зазор между колонками KPI: базовый + свободный остаток ряда, но не больше потолка."""
+    if w is None:
+        return KPI_COL_GUTTER
+    cols = kpi_columns(block, w)
+    if len(cols) < 2:
+        return KPI_COL_GUTTER
+    free = w - sum(cols) - KPI_COL_GUTTER * (len(cols) - 1)
+    if free <= 0:
+        return KPI_COL_GUTTER
+    return min(KPI_COL_GUTTER_MAX, KPI_COL_GUTTER + free / (len(cols) - 1))
+
+
+def kpi_columns(block, w=None):
+    """Ширины колонок KPI-ряда.
+
+    База — своя цифра одной строкой (не уже KPI_MIN_COL). Ф3: СВОБОДНЫЙ ОСТАТОК ряда
+    раздаётся колонкам, чьим подписям тесно, — пропорционально нехватке. Раньше ширину
+    диктовала только цифра, и короткое число с длинной подписью («95 / сделок закрыты
+    преждевременно») дробило метку на четыре строки рядом с полупустым рядом.
+
+    Раздача идёт ТОЛЬКО из остатка, поэтому ряд не может стать шире блока — расширение
+    подписей физически не способно превратиться в переполнение.
+    """
+    base = [max(text_line_width(item["value"], "kpi"), KPI_MIN_COL) for item in block["items"]]
+    if w is None:
+        return base
+    free = w - sum(base) - KPI_COL_GUTTER * (len(base) - 1)
+    if free <= 0:
+        return base
+    want = [min(text_line_width(item["label"], "small") / KPI_LABEL_LINES * KPI_LABEL_SLACK, w)
+            for item in block["items"]]
+    need = [max(0.0, want_i - base_i) for want_i, base_i in zip(want, base)]
+    total_need = sum(need)
+    if total_need <= 0:
+        return base
+    share = min(1.0, free / total_need)
+    return [b + n * share for b, n in zip(base, need)]
+
+
+def shot_caption_h(block, w):
+    """Высота подписи ПОД рамкой-пруфом (0, если подписи нет)."""
+    caption = block.get("caption")
+    return measure(caption, "small", w) + SHOT_CAPTION_GAP if caption else 0.0
+
+
+def cta_width(block, w):
+    """Ширина плашки-кнопки: по своему тексту, но не шире отведённого места. Кнопка —
+    это объект, а не абзац: она обязана обнимать надпись, а не тянуться на всю колонку."""
+    return min(w, text_line_width(block["text"], CTA_ROLE) + 2 * CTA_PAD_X + CTA_SAFETY)
+
+
+def measure_block(block, w):
+    """Высота блока при ЗАДАННОЙ ширине (px). Ширину даёт зона — блок её не выдумывает."""
+    t = block["type"]
+
+    if t == "eyebrow":
+        return measure(block["text"], "eyebrow", w)
+    if t == "heading":
+        segments = accent_segments(block["text"], block.get("accent"))
+        if segments is not None:
+            return measure_rich(segments, block["role"], w)
+        return measure(block["text"], block["role"], w)
+    if t == "number":
+        return measure(block["text"], block["role"], w)
+    if t == "text":
+        return measure_paras(as_paras(block["content"]), block["role"], w)
+    if t == "list":
+        lines = [f"—  {it}" for it in block["items"]]
+        return measure_paras(lines, block["role"], w)
+    if t == "card":
+        role = block.get("role", "small")
+        inner = measure_paras(block["paras"], role, w - 2 * CARD_PAD)
+        return inner + 2 * CARD_PAD
+    if t == "rule":
+        return 6.0
+    if t == "steps":
+        _text_x, text_w, num_w = steps_geometry(0, w)
+        total = 0.0
+        for item in block["items"]:
+            th = measure(item["text"], "h3", text_w)
+            nh = measure(item["num"], "h1", num_w)
+            total += max(th, nh, 56) + STEP_ROW_GAP
+        return total
+    if t == "fields":
+        total = 0.0
+        for item in block["items"]:
+            total += (measure(item["label"], "eyebrow", w) + FIELD_LABEL_GAP
+                      + measure(item["text"], FIELD_TEXT_ROLE, w) + FIELD_ROW_GAP)
+        return total - FIELD_ROW_GAP if block["items"] else 0.0
+    if t == "image":
+        # image в потоке (region flow / отсутствует, без bleed) — высота задаётся явно.
+        return float(block.get("height", 240))
+    if t == "shot":
+        # Рамка-пруф: высота рамки задаётся явно (или дефолт). Ф3: подпись переехала
+        # НАРУЖУ (под рамку) и теперь добавляет высоту — внутри рамки она отъедала
+        # место у самого скриншота и читалась как часть интерфейса на картинке.
+        return float(block.get("height", SHOT_DEFAULT_H)) + shot_caption_h(block, w)
+    if t == "hairline":
+        return HAIRLINE_H
+    if t == "cta":
+        # Высота меряется по ВНУТРЕННЕЙ ширине САМОЙ плашки, а не по ширине блока: иначе
+        # надпись считается однострочной по всей колонке, а рисуется в узкой кнопке.
+        return measure(block["text"], CTA_ROLE, cta_width(block, w) - 2 * CTA_PAD_X) \
+            + 2 * CTA_PAD_Y
+    if t == "kpi_row":
+        widths = kpi_columns(block, w)
+        kpi_h = TYPE["kpi"]["size"] * TYPE["kpi"]["lh"] * LINE_BASE
+        label_h = max(measure(item["label"], "small", cw)
+                      for item, cw in zip(block["items"], widths))
+        return kpi_h + KPI_LABEL_GAP + label_h
+    raise ValueError(f"неизвестный тип блока: {t!r}")
+
+
+# ------------------------------------------------------------- вне потока (легаси)
+
+def is_out_of_flow(block):
+    """Блоки, которые НЕ участвуют в вертикальном стеке: фото на вылет и рамка-пруф
+    в правой зоне. Это готовый прецедент absolute — в Фазе 2 они станут слотами
+    архетипов, здесь их геометрия просто переезжает в один источник."""
+    if block["type"] == "image":
+        return bool(block.get("bleed")) or block.get("region") in ("right", "full")
+    return block["type"] == "shot" and block.get("region") == "right"
+
+
+def out_of_flow_rect(block):
+    """Прямоугольник вне-потокового блока (те же числа, что рисовал render до Ф1)."""
+    if block["type"] == "shot":
+        # Рамка-пруф в правой зоне ВНУТРИ полей: слева остаётся текстовая колонка.
+        local_col_w = zone_grid(SLIDE_W - 2 * MARGIN)
+        ci = block.get("col", 6)
+        x = MARGIN + ci * (local_col_w + GUTTER)
+        w = SLIDE_W - MARGIN - x
+        # h — высота ВСЕГО юнита (рамка + подпись под ней): по нему центрируется зона,
+        # иначе подпись, выехавшая наружу в Ф3, сдвигала бы оптический центр вниз.
+        h = float(block.get("height", SHOT_RIGHT_DEFAULT_H)) + shot_caption_h(block, w)
+        y = MARGIN + (SLIDE_H - 2 * MARGIN - h) / 2
+        return x, y, w, h
+    # image: full — весь холст, right (или bleed без региона) — правая зона до края.
+    region = block.get("region")
+    if region == "full":
+        return 0.0, 0.0, float(SLIDE_W), float(SLIDE_H)
+    col_i = block.get("col", 7)
+    local_col_w = zone_grid(SLIDE_W - 2 * MARGIN)
+    x = MARGIN + col_i * (local_col_w + GUTTER)
+    return x, 0.0, float(SLIDE_W - x), float(SLIDE_H)
+
+
+# ------------------------------------------------------------------ зоны и раскладка
+
+# ===================================================================== архетипы
+# Геометрия зон в АБСОЛЮТНЫХ px пространства 1280x720. Реестр — источник поведения;
+# композитор ни одной координаты не видит и выразить не может: в контракте только имя
+# архетипа и имя слота. Числа взяты из ручного ряда B (.scratch/html-spike) — того
+# самого, до уровня которого мы обязаны дотянуться авто-раскладкой.
+#
+# Слои: surface (плита) < backdrop (глиф-подложка) < content (блоки спеки) < chrome
+# (лого/номер/знак). Блок спеки ВСЕГДА content — пометить свой текст подложкой нельзя.
+_W, _H = SLIDE_W, SLIDE_H
+
+ARCHETYPES = {
+    # сегодняшний одноколоночный поток — дно любой деградации
+    "flow": {
+        "slots": [("main", (MARGIN, MARGIN, _W - 2 * MARGIN, _H - 2 * MARGIN), "content")],
+        "anchor": None,  # берётся из slide.anchor
+    },
+    # асимметричный герой: широкий заголовок, узкое тело, знак в обрез (S1 спайка).
+    # Ф3-калибровка на ручном ряду B: ширина 900 -> 1000 (в 900 титульный display уходил
+    # в ТРИ строки вместо двух и стек не влезал), низ зоны опущен до верха служебного слоя
+    # (144+474 = 618 = CHROME logo.y): «узкое тело» задаёт композитор через span, а не
+    # обрезанная зона.
+    "hero": {
+        "slots": [("main", (MARGIN, 144, 1000, 474), "content")],
+        "anchor": "top",
+    },
+    # текст / медиа напротив (S3 спайка без плиты)
+    "split": {
+        "slots": [("main", (MARGIN, MARGIN, 487, _H - 2 * MARGIN), "content"),
+                  ("aside", (655, 120, 553, 480), "content")],
+        "anchor": "center",
+    },
+    # split + плита в обрез под одной половиной (S3 спайка)
+    "panel": {
+        "slots": [("plate", (0, 0, 548, _H), "surface"),
+                  ("main", (MARGIN, MARGIN, 404, _H - 2 * MARGIN), "content"),
+                  ("aside", (600, 120, 608, 480), "content")],
+        "anchor": "center",
+    },
+    # три полосы: заголовок / ряд цифр / подвал с волосяной линией (S2/S4 спайка).
+    # Ф3: подвал 595/53 -> 544/104. В ручном ряду B его отбивает ВОЛОСЯНАЯ ЛИНИЯ, а в
+    # 53px помещался только сам текст вывода: ни линии, ни второй строки вывода (реальный
+    # вывод на 100+ знаков в две строки не влезал и упирался в нижнее поле).
+    "kpi-band": {
+        "slots": [("head", (MARGIN, 113, _W - 2 * MARGIN, 155), "content"),
+                  ("kpi", (MARGIN, 313, _W - 2 * MARGIN, 180), "content"),
+                  ("foot", (MARGIN, 544, _W - 2 * MARGIN, 104), "content")],
+        "anchor": "top",
+    },
+    # гигантский бледный глиф-подложка + контент, прижатый к низу (S5 спайка).
+    # Ф3: 250/330 -> 200/380 (низ 580 сохранён — это он держит воздух под контентом).
+    # Стек «число + полоса + заголовок + лид» занимает 363px: в 330 он не помещался,
+    # и якорь `bottom` выдавливал бы его за верх слота.
+    "backdrop-number": {
+        "slots": [("glyph", (726, -27, 634, 546), "backdrop"),
+                  ("main", (MARGIN, 200, 736, 380), "content")],
+        "anchor": "bottom",
+    },
+    # цифра-герой во весь слайд + подпись
+    "full-number": {
+        "slots": [("main", (MARGIN, 200, _W - 2 * MARGIN, 320), "content")],
+        "anchor": "center",
+    },
+}
+
+# Слоты, доступные композитору (декоративные зоны сюда НЕ входят — блок в них не кладут).
+ARCHETYPE_SLOTS = {
+    name: [s[0] for s in cfg["slots"] if s[2] == "content"]
+    for name, cfg in ARCHETYPES.items()
+}
+
+# НАМЕРЕННОЕ перекрытие. Пары слотов, которым разрешено пересекаться, перечислены ЗДЕСЬ,
+# в коде. В спеке нет ни координат, ни поля «это задумано» — значит ключа обхода не
+# существует (в отличие от `bleed`, который снимает проверки по декларации из спеки).
+# Разрешённая пара обязана быть РАЗНОСЛОЙНОЙ: content x content — всегда дефект.
+ALLOWED_OVERLAP = {
+    "panel": {("plate", "main"), ("plate", "aside")},
+    "backdrop-number": {("glyph", "main")},
+}
+
+# Деградация архетипа при переполнении (ремонт, Фаза 4). Дно — всегда `flow`:
+# худший исход свободных композиций обязан быть равен сегодняшнему качеству.
+ARCHETYPE_FALLBACK = {
+    "backdrop-number": "full-number",
+    "full-number": "flow",
+    "panel": "split",
+    "split": "flow",
+    "kpi-band": "flow",
+    "hero": "flow",
+    "flow": None,
+}
+
+# Закрытый набор долей разделителя split/panel — это дизайн-решение, не ручка.
+SPLIT_RATIOS = (40, 45, 50)
+SPLIT_GUTTER = 48
+
+
+def archetype_of(slide):
+    """Имя архетипа слайда. Нет поля — сегодняшний поток."""
+    name = slide.get("layout") or "flow"
+    return name if name in ARCHETYPES else "flow"
+
+
+def default_slot(archetype):
+    """Слот по умолчанию для блока без `slot`."""
+    slots = ARCHETYPE_SLOTS[archetype]
+    return "main" if "main" in slots else slots[0]
+
+
+def _apply_ratio(archetype, rect_by_slot, params):
+    """Доля разделителя: двигает границу между main и aside (split/panel)."""
+    ratio = params.get("ratio")
+    if ratio not in SPLIT_RATIOS or archetype not in ("split", "panel"):
+        return rect_by_slot
+    left_w = (_W - 2 * MARGIN) * ratio / 100.0
+    main = rect_by_slot["main"]
+    aside = rect_by_slot["aside"]
+    rect_by_slot["main"] = (main[0], main[1], left_w, main[3])
+    aside_x = MARGIN + left_w + SPLIT_GUTTER
+    rect_by_slot["aside"] = (aside_x, aside[1], _W - MARGIN - aside_x, aside[3])
+    return rect_by_slot
+
+
+def _fit_plate(archetype, rect_by_slot):
+    """Плита-подложка следует за долей разделителя (Ф3).
+
+    Была константой 548px — и при `ratio: 45` контент вылезал за собственную плиту:
+    зона двигалась, декор стоял. Один источник геометрии значит и это тоже — плита
+    выводится из положения медиа-зоны, а не живёт отдельным числом."""
+    if "plate" not in rect_by_slot:
+        return rect_by_slot
+    _px, _py, _pw, ph = rect_by_slot["plate"]
+    rect_by_slot["plate"] = (0.0, 0.0, rect_by_slot["aside"][0] - SPLIT_GUTTER, ph)
+    return rect_by_slot
+
+
+def _mirror(rect_by_slot):
+    """Зеркалит зоны по горизонтали (`params.side: 'left'` меняет стороны местами)."""
+    return {slot: (_W - (x + w), y, w, h) for slot, (x, y, w, h) in rect_by_slot.items()}
+
+
+def resolve_zones(slide):
+    """Зоны слайда: имя архетипа -> прямоугольники слотов. Геометрию разворачивает
+    ДВИЖОК из закрытого реестра — композитор координат не касается."""
+    archetype = archetype_of(slide)
+    cfg = ARCHETYPES[archetype]
+    params = slide.get("params") or {}
+
+    rect_by_slot = {slot: rect for slot, rect, _layer in cfg["slots"]}
+    rect_by_slot = _apply_ratio(archetype, rect_by_slot, params)
+    rect_by_slot = _fit_plate(archetype, rect_by_slot)
+    if params.get("side") == "left" and archetype in ("split", "panel"):
+        rect_by_slot = _mirror(rect_by_slot)
+
+    anchor = cfg["anchor"] or slide.get("anchor", "top")
+    zones = {}
+    for slot, _rect, layer in cfg["slots"]:
+        x, y, w, h = rect_by_slot[slot]
+        # Якорь слайда управляет только контентными слотами; декор живёт по своим правилам.
+        zones[slot] = Zone(slot, x, y, w, h, layer,
+                           anchor if layer == "content" else "top")
+    return zones
+
+
+def _stack_items(blocks, zone):
+    """Двухпроходная укладка потока ВНУТРИ зоны: меряем, потом ставим стартовый y."""
+    if not blocks:
+        return []
+    # Ширина блока = его место на сетке; исключение — плашка-кнопка: она обнимает свою
+    # надпись, и проверки обязаны видеть РЕАЛЬНУЮ плашку, а не колонку во всю зону.
+    widths = [cta_width(b, block_xw(b, zone)[1]) if b["type"] == "cta"
+              else block_xw(b, zone)[1] for b in blocks]
+    heights = [measure_block(b, w) for b, w in zip(blocks, widths)]
+
+    # Ф3: рамка-пруф, положенная в МЕДИА-СЛОТ, занимает его целиком. Дефолтная высота
+    # (320px) рассчитана на поток, и в зоне 480px скриншот висел маленьким прямоугольником
+    # посреди пустоты — ручной ряд B на том же слайде отдаёт скрину всю зону. В `main`
+    # это правило НЕ действует: там рамка во всю высоту превращается в стену чернил.
+    if len(blocks) == 1 and zone.slot == "aside" and blocks[0]["type"] == "shot" \
+            and "height" not in blocks[0]:
+        heights[0] = zone.h
+    gaps = [b.get("gap", 0) for b in blocks]
+    stack_h = sum(heights) + sum(gaps[:-1])
+
+    # Вертикальное распределение (CC-09): свободный остаток зоны уходит в интервалы
+    # МЕЖДУ полями последнего fields-блока — служебные поля растягиваются вниз, а не
+    # висят под заголовком плотной колонной.
+    extra_field_gap = 0.0
+    fields_i = next((i for i in range(len(blocks) - 1, -1, -1)
+                     if blocks[i]["type"] == "fields"), None)
+    if fields_i is not None:
+        n_stretch = len(blocks[fields_i]["items"]) - 1
+        leftover = zone.h - stack_h
+        if n_stretch > 0 and leftover > 0:
+            extra_field_gap = min(FIELD_STRETCH_CAP, leftover / n_stretch)
+            heights[fields_i] += extra_field_gap * n_stretch
+            stack_h += extra_field_gap * n_stretch
+
+    if zone.anchor == "center":
+        # НЕ клампим к границе зоны: перегруженный центр обязан вылезти и упасть на
+        # проверке границ, а не молча срезаться сверху.
+        y = zone.y + (zone.h - stack_h) / 2
+    elif zone.anchor == "bottom":
+        # Прижать к низу зоны (слайд-раздел: контент стоит на «полу», а не висит).
+        # Ф2 объявил `bottom` в контракте и в реестре, но укладка о нём не знала и молча
+        # клала контент от верха — архетип backdrop-number держался на совпадении.
+        y = zone.y + zone.h - stack_h
+    else:
+        y = zone.y
+
+    items = []
+    for i, (block, w, h, gap) in enumerate(zip(blocks, widths, heights, gaps)):
+        x = block_xw(block, zone)[0]
+        extra = extra_field_gap if i == fields_i else 0.0
+        items.append(Item(block, x, y, w, h, zone, "flow", extra))
+        y += h + gap
+    return items
+
+
+def _rects_overlap(a, b, tolerance=0.0):
+    """Пересекаются ли прямоугольники больше, чем на допуск (по обеим осям)."""
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return (min(ax + aw, bx + bw) - max(ax, bx) > tolerance
+            and min(ay + ah, by + bh) - max(ay, by) > tolerance)
+
+
+def overlap_allowed(archetype, slot_a, slot_b):
+    """Разрешено ли ЭТИМ двум слотам пересекаться. Источник истины — таблица в коде;
+    в спеке нет ни координат, ни признака «намеренно», поэтому подделать нельзя."""
+    allowed = ALLOWED_OVERLAP.get(archetype, set())
+    return (slot_a, slot_b) in allowed or (slot_b, slot_a) in allowed
+
+
+def layout_issues(slide, tolerance=6.0, index=None, total=None):
+    """Геометрические претензии к слайду (CC-12 Ф2) — СПИСОК СТРОК, без исключений.
+
+    Пока архетипы не откалиброваны на реальном материале, это ADVISORY: предупреждаем,
+    но не роняем. Иначе первая же колода утонет в ложных срабатываниях на голых слотах,
+    а пороги никто не измерит. Перевод в жёсткие — после Фазы 3, когда геометрия
+    доказана против ручного ряда B.
+    """
+    issues = []
+    archetype = archetype_of(slide)
+    zones = resolve_zones(slide)
+    items = resolve_layout(slide)
+
+    # 1) Зоны одного слоя обязаны быть дизъюнктны вне ALLOWED_OVERLAP. В проде это
+    #    всегда истинно (зоны из реестра) — смысл в регрессии: новый архетип не может
+    #    втихую создать пересекающиеся слоты.
+    names = list(zones)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            za, zb = zones[a], zones[b]
+            if not _rects_overlap((za.x, za.y, za.w, za.h), (zb.x, zb.y, zb.w, zb.h), tolerance):
+                continue
+            if overlap_allowed(archetype, a, b):
+                continue
+            issues.append(
+                f"архетип {archetype}: зоны «{a}» и «{b}» пересекаются, "
+                f"а в ALLOWED_OVERLAP такой пары нет"
+            )
+
+    # 2) Контент обязан жить в своём слоте (containment по ОБЪЯВЛЕННОЙ геометрии).
+    for item in items:
+        if item.kind != "flow":
+            continue
+        z = item.zone
+        if (item.x < z.x - tolerance or item.y < z.y - tolerance
+                or item.x + item.w > z.x + z.w + tolerance
+                or item.y + item.h > z.y + z.h + tolerance):
+            issues.append(
+                f"архетип {archetype}, слот «{z.slot}»: блок {item.block['type']} "
+                f"выходит за границы слота "
+                f"({item.x:.0f},{item.y:.0f},{item.w:.0f}x{item.h:.0f} против "
+                f"{z.x:.0f},{z.y:.0f},{z.w:.0f}x{z.h:.0f})"
+            )
+
+    # 3) Контент не наезжает на служебный слой (лого/номер слайда). Это ровно тот
+    #    дефект «лого на кнопке», который в HTML-спайке не поймал никто: chrome не в
+    #    словаре модели, соврать про «намеренность» невозможно.
+    for item in items:
+        if item.kind != "flow":
+            continue
+        for name, rect in chrome_rects(index, total).items():
+            if _rects_overlap((item.x, item.y, item.w, item.h), rect, tolerance):
+                issues.append(
+                    f"блок {item.block['type']} наезжает на служебный слой «{name}» "
+                    f"(логотип/номер слайда рисует движок, освободите угол)"
+                )
+    return issues
+
+
+# ------------------------------------------------------------------------- декор
+# Декор (плита, цифра-подложка, знак) считается ЗДЕСЬ по тем же правилам, что и блоки:
+# иначе рисование знало бы про него, а проверки воздуха и границ — нет, и «бесплатный»
+# декор мог бы залить слайд, не тронув ни одного порога.
+
+DecorItem = namedtuple("DecorItem", "kind x y w h payload")
+
+
+def mark_mode(slide):
+    """Режим знака-паттерна: 'none' | 'corner' | 'bleed'.
+
+    `params.mark` — точный режим. Легаси `slide.mark: true` (CC-10) остаётся синонимом
+    крупного знака в обрез: это АЛИАС, а не второй источник истины — режим у слайда один.
+    """
+    params = slide.get("params") or {}
+    mode = params.get("mark")
+    if mode:
+        return mode
+    return "bleed" if slide.get("mark") else "none"
+
+
+def mark_rect(mode):
+    """Прямоугольник знака. `bleed` частично уходит за холст (это задумано), `corner`
+    живёт целиком внутри поля."""
+    if mode == "corner":
+        w = MARK_CORNER_WIDTH
+        h = w * MARK_AR
+        return (_W - MARK_CORNER_INSET - w, _H - MARK_CORNER_INSET - h, w, h)
+    w = MARK_WIDTH
+    h = w * MARK_AR
+    return (_W - w * 0.82, _H - h * 0.72, w, h)
+
+
+def decor_items(slide):
+    """Декоративные объекты слайда с геометрией: плита слота, цифра-подложка, знак."""
+    archetype = archetype_of(slide)
+    params = slide.get("params") or {}
+    zones = resolve_zones(slide)
+    items = []
+
+    plate = zones.get("plate")
+    if plate is not None:
+        items.append(DecorItem("plate", plate.x, plate.y, plate.w, plate.h,
+                               params.get("fill", "chalk")))
+
+    glyph_zone = zones.get("glyph")
+    glyph_text = params.get("glyph")
+    if glyph_zone is not None and glyph_text:
+        # Кегль подложки = высота зоны: глиф ЗАДАН зоной, а не выдуман композитором —
+        # в контракте у него только сам текст («03»), размера там нет и быть не может.
+        items.append(DecorItem("glyph", glyph_zone.x, glyph_zone.y, glyph_zone.w,
+                               glyph_zone.h, glyph_text))
+
+    mode = mark_mode(slide)
+    if mode != "none":
+        x, y, w, h = mark_rect(mode)
+        items.append(DecorItem("mark", x, y, w, h, mode))
+    return items
+
+
+def slot_of(block, archetype, zones):
+    """Слот блока: объявленный (если он есть у этого архетипа) либо слот по умолчанию.
+    Несуществующий слот — не падение: блок уезжает в дефолтный, а несоответствие ловит
+    схема (`if/then` по архетипу) и предупреждение проверки."""
+    declared = block.get("slot")
+    if declared and declared in zones and zones[declared].layer == "content":
+        return declared
+    return default_slot(archetype)
+
+
+def resolve_layout(slide):
+    """Слайд -> список Item с посчитанной геометрией. ЕДИНСТВЕННЫЙ источник координат
+    для рисования, проверок, дек-предупреждений и пре-чека ремонта.
+
+    Порядок: вне-потоковые (фоновый слой), затем поток КАЖДОГО контентного слота —
+    как рисует движок. Внутри слота работает та же двухпроходная укладка, что и раньше:
+    блоки одной зоны не пересекаются ПО ПОСТРОЕНИЮ — инвариант, на котором молча стоит
+    вся система проверок, не теряется, а становится позонным.
+    """
+    blocks = slide["blocks"]
+    archetype = archetype_of(slide)
+    zones = resolve_zones(slide)
+    items = []
+
+    for block in blocks:
+        if is_out_of_flow(block):
+            x, y, w, h = out_of_flow_rect(block)
+            items.append(Item(block, x, y, w, h, zones[default_slot(archetype)], "oof", 0.0))
+
+    by_slot = {}
+    for block in blocks:
+        if is_out_of_flow(block):
+            continue
+        by_slot.setdefault(slot_of(block, archetype, zones), []).append(block)
+
+    for slot, slot_blocks in by_slot.items():
+        items.extend(_stack_items(slot_blocks, zones[slot]))
+    return items

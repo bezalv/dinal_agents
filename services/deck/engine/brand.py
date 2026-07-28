@@ -20,6 +20,8 @@
   слайд молча срежется сверху;
 - шрифты и ассеты едут рядом с движком: `engine/fonts/`, `engine/assets/`.
 """
+import re
+from collections import namedtuple
 from pathlib import Path
 
 from pptx.dml.color import RGBColor
@@ -80,6 +82,28 @@ DOMINANCE_REQUIRED_ABOVE = 40
 # Коллизия картинка↔текст (CC-06): пересечение боксов меньше этого (px по каждой оси) —
 # шум замера (measure — оценка Pillow), не наезд. Реальный наезд — десятки px.
 COLLISION_TOLERANCE = 6
+# Служебный слой слайда (CC-12 Ф1): логотип и номер слайда. Рисует движок, композитор
+# про них не знает и объявить не может. Вынесены из захардкоженных координат рендера,
+# чтобы Фаза 2 могла проверять «контент не наехал на chrome» — ровно дефект «лого на
+# кнопке», который в HTML-спайке никто не поймал.
+CHROME_RECTS = {
+    'logo': (MARGIN, SLIDE_H - MARGIN - 30, 102.0, 30.0),
+    'slide_number': (SLIDE_W - MARGIN - 100, SLIDE_H - MARGIN - 6, 100.0, 24.0),
+}
+
+
+def chrome_rects(index=None, total=None):
+    """Служебный слой КОНКРЕТНОГО слайда (CC-12 Ф3).
+
+    Логотип рисуется только на первом и последнем слайде — а проверка «контент наехал на
+    chrome» считала его на всех и штрафовала законно занятый низ середины колоды. Позиция
+    слайда неизвестна -> считаем логотип на месте (осторожная сторона: лучше лишний вопрос,
+    чем пропущенный наезд).
+    """
+    rects = {'slide_number': CHROME_RECTS['slide_number']}
+    if index is None or index == 1 or index == total:
+        rects['logo'] = CHROME_RECTS['logo']
+    return rects
 
 
 def px(value):
@@ -104,6 +128,12 @@ SALAT = RGBColor(0x72, 0xD3, 0x2C)
 GREEN = RGBColor(0x1E, 0xB5, 0x19)
 GREEN_DARK = RGBColor(0x02, 0x8E, 0x37)
 CHALK_LINE = RGBColor(0xE8, 0xE1, 0xE1)
+# Цвет ПАТТЕРНА (CC-12 Ф3): цифра-подложка слайда-раздела. Светлый салатовый, а НЕ
+# «зелёный с прозрачностью»: салат, приглушённый до серого, на меловом фоне даёт грязный
+# серо-зелёный. Взято из одобренного прототипа (--pattern) и держится как отдельный токен.
+PATTERN = RGBColor(0xEC, 0xF6, 0xE4)
+# Подложка на тёмном фоне: чуть светлее угольного — иначе на dark её просто нет.
+PATTERN_ON_DARK = RGBColor(0x1B, 0x27, 0x31)
 # Зелёная семья бренда — для счёта акцент-масс (см. ACCENT_MASS_MIN выше).
 GREEN_FAMILY = (SALAT, GREEN, GREEN_DARK)
 
@@ -262,6 +292,24 @@ _FONT_DIR = Path(__file__).parent / 'fonts'
 _font_cache = {}
 
 
+# Символов НЕТ в Core Sans M (проверено по cmap шрифта: U+20BD и U+202F отсутствуют).
+# Pillow меряет отсутствующий глиф шириной .notdef (26px на кегле 88), а PowerPoint и
+# LibreOffice подставляют его из системного шрифта — рубль там шириной с цифру, вдвое
+# шире. Из-за этого КАЖДАЯ сумма в рублях считалась ~25px уже реальной, и «89,8 млн ₽»
+# рвалось на две строки уже в самом PowerPoint: движок был уверен, что строка влезла.
+# Для ЗАМЕРА подставляем символ сопоставимой ширины; на отрисовку это не влияет.
+_WIDTH_SUBSTITUTES = {'₽': '0', ' ': ' '}
+
+
+def measurable(text):
+    """Строка, пригодная для ЗАМЕРА: отсутствующие в шрифте глифы заменены на близкие
+    по ширине. Возвращать её пользователю нельзя — это только для метрик."""
+    for missing, stand_in in _WIDTH_SUBSTITUTES.items():
+        if missing in text:
+            text = text.replace(missing, stand_in)
+    return text
+
+
 def _pil_font(weight, size_px):
     key = (weight, int(size_px))
     if key not in _font_cache:
@@ -270,17 +318,33 @@ def _pil_font(weight, size_px):
     return _font_cache[key]
 
 
+# Пробелы, по которым переносить НЕЛЬЗЯ (CC-12 Ф0): узкая неразрывная шпация U+202F
+# (разряды и валюта — numfmt) и NBSP U+00A0. `str.split()` рвёт по ним, и «1 132 269 ₽»
+# превращается в 4 «слова»: в узком слоте число разъезжается по строкам, а движок этого
+# не видит. Единственное место, где раньше спасались обходом, — kpi_row (text_line_width).
+NO_BREAK_SPACES = (' ', ' ')
+
+
+_BREAKABLE_WS = re.compile('[^\\S' + ''.join(NO_BREAK_SPACES) + ']+')
+
+
+def split_words(text):
+    """Слова-кандидаты переноса: рвём по обычным пробелам, неразрывные держим."""
+    return [w for w in _BREAKABLE_WS.split(text or '') if w]
+
+
 def wrap_lines(text, role, width_px):
     style = TYPE[role]
     font = _pil_font(style['weight'], style['size'])
     tracking = style['spc'] / 100 / 0.75 if style['spc'] else 0
 
     def w(s):
-        base = font.getlength(s.upper() if style['caps'] else s)
+        m = measurable(s)
+        base = font.getlength(m.upper() if style['caps'] else m)
         return base + tracking * max(len(s) - 1, 0)
 
     lines, current = [], ''
-    for word in text.split():
+    for word in split_words(text):
         cand = (current + ' ' + word).strip()
         if w(cand) <= width_px or not current:
             current = cand
@@ -304,6 +368,77 @@ def measure(text, role, width_px):
     return lines * style['size'] * style['lh'] * LINE_BASE
 
 
+def _seg_width(style):
+    """Замерщик ширины для КОНКРЕТНОГО начертания (учитывает caps и трекинг роли)."""
+    weight = 'light-italic' if (style.get('italic') and style['weight'] == 'light') else style['weight']
+    font = _pil_font(weight, style['size'])
+    tracking = style['spc'] / 100 / 0.75 if style['spc'] else 0
+
+    def w(s):
+        m = measurable(s)
+        base = font.getlength(m.upper() if style['caps'] else m)
+        return base + tracking * max(len(s) - 1, 0)
+    return w
+
+
+def wrap_lines_rich(segments, role, width_px):
+    """Перенос строк для текста из РАЗНЫХ начертаний (CC-12 Ф3).
+
+    Зачем отдельно от `wrap_lines`: акцент-слово заголовка набирается Light Italic, а он
+    ощутимо уже ExtraBold. Замер всего заголовка шрифтом роли давал «оценку сверху» —
+    для проверки полей это безопасно, но для КОМПОЗИЦИИ это ложь: движок насчитывал три
+    строки там, где рендер рисует две, и слайд ехал вниз или объявлялся непомещающимся.
+    Ровно на этом ручной ряд B выигрывал у авто-раскладки на титуле.
+
+    segments: [(text, style_overrides|None)] — как в `rich_text_block`.
+    """
+    base = TYPE[role]
+    words = []  # (слово, замерщик)
+    for text_part, overrides in segments:
+        style = {**base, **(overrides or {})}
+        measurer = _seg_width(style)
+        for word in split_words(text_part):
+            words.append((word, measurer))
+        # Пробел на стыке сегментов: «теряет » + «миллионы» — два слова, не одно.
+        if text_part[-1:].isspace() or text_part[:1].isspace():
+            continue
+
+    lines, current, current_w = [], [], 0.0
+    space_w = _seg_width(base)(' ')
+    for word, measurer in words:
+        ww = measurer(word)
+        add = ww if not current else ww + space_w
+        if current and current_w + add > width_px:
+            lines.append(' '.join(current))
+            current, current_w = [word], ww
+        else:
+            current.append(word)
+            current_w += add
+    if current:
+        lines.append(' '.join(current))
+    return lines
+
+
+def measure_rich(segments, role, width_px):
+    style = TYPE[role]
+    return len(wrap_lines_rich(segments, role, width_px)) * style['size'] * style['lh'] * LINE_BASE
+
+
+def accent_segments(text, accent):
+    """Разбить заголовок на сегменты (обычный / акцент-курсив). ЕДИНСТВЕННОЕ место, где
+    заголовок делится на части: замер и отрисовка обязаны видеть одно и то же деление."""
+    idx = text.find(accent) if accent else -1
+    if idx < 0:
+        return None
+    segs = []
+    if idx > 0:
+        segs.append((text[:idx], None))
+    segs.append((accent, dict(ACCENT_FACE)))
+    if idx + len(accent) < len(text):
+        segs.append((text[idx + len(accent):], None))
+    return segs
+
+
 def text_line_width(text, role):
     """Ширина текста ОДНОЙ строкой (без переносов), с трекингом. Для KPI-цифр:
     неразрывные шпации (U+202F) внутри числа не должны считаться точками переноса —
@@ -311,7 +446,8 @@ def text_line_width(text, role):
     style = TYPE[role]
     font = _pil_font(style['weight'], style['size'])
     tracking = style['spc'] / 100 / 0.75 if style['spc'] else 0
-    base = font.getlength(text.upper() if style['caps'] else text)
+    m = measurable(text)
+    base = font.getlength(m.upper() if style['caps'] else m)
     return base + tracking * max(len(text) - 1, 0)
 
 
@@ -326,7 +462,8 @@ def text_width(text, role, width_px):
     tracking = style['spc'] / 100 / 0.75 if style['spc'] else 0
 
     def w(s):
-        base = font.getlength(s.upper() if style['caps'] else s)
+        m = measurable(s)
+        base = font.getlength(m.upper() if style['caps'] else m)
         return base + tracking * max(len(s) - 1, 0)
 
     lines = wrap_lines(text, role, width_px)
@@ -442,6 +579,111 @@ class CompositionError(Exception):
     pass
 
 
+# Единица «нарисованного» (CC-12 Ф0). Раньше — голый кортеж (x, y, w, h, bleed);
+# именованная запись нужна, чтобы слой/вес/группа/объявленная геометрия не разъезжались
+# по позициям при каждом расширении.
+Box = namedtuple('Box', 'x y w h bleed kind layer weight group declared')
+
+
+def relative_luminance(color):
+    """Относительная яркость (WCAG) 0..1."""
+    def ch(v):
+        v = v / 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    return 0.2126 * ch(color[0]) + 0.7152 * ch(color[1]) + 0.0722 * ch(color[2])
+
+
+def contrast_weight(fill, bg):
+    """Сколько «чернил» весит заливка на этом фоне: 0 (не видно) .. 1 (полная масса).
+
+    Декор нельзя считать ни как контент, ни как пустоту. Плита цвета мела на белом —
+    это почти воздух (её и глазом-то видно на просвет), а та же плита угольным цветом
+    съедает пол-слайда и обязана считаться массой. Единая мера для обоих случаев —
+    контраст к фону, а не тип фигуры: тогда порог воздуха не приходится чинить под
+    каждый новый вид декора.
+    """
+    return min(1.0, abs(relative_luminance(fill) - relative_luminance(bg)))
+
+
+def glyph_text(slide, text, size_px, x, y, w, h, color, weight='extrabold'):
+    """Декоративный глиф ПРОИЗВОЛЬНОГО кегля (цифра-подложка). Вне типошкалы сознательно:
+    это не текст со своей ролью, а графика — размер ей задаёт зона, не композитор."""
+    box = slide.shapes.add_textbox(px(x), px(y), px(w), px(h))
+    tf = box.text_frame
+    tf.word_wrap = False
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    p = tf.paragraphs[0]
+    pPr = p._p.get_or_add_pPr()
+    ln = pPr.makeelement(qn('a:lnSpc'), {})
+    ln.append(pPr.makeelement(qn('a:spcPct'), {'val': '100000'}))
+    pPr.insert(0, ln)
+    run = p.add_run()
+    run.text = text
+    f = run.font
+    f.name = FONT
+    f.size = pt(size_px)
+    f.bold = weight in WEIGHT_BOLD
+    f.color.rgb = color
+    return box
+
+
+def shadow(shape, blur=60, dist=24, alpha=0.08):
+    """Мягкая тень под рамкой-пруфом. Скриншот — чужой объект на нашем слайде: тень
+    отделяет его от фона, иначе белый интерфейс сливается с белым слайдом."""
+    from lxml import etree
+    spPr = shape._element.spPr
+    for old in spPr.findall(qn('a:effectLst')):
+        spPr.remove(old)
+    lst = etree.SubElement(spPr, qn('a:effectLst'))
+    outer = etree.SubElement(lst, qn('a:outerShdw'))
+    outer.set('blurRad', str(int(blur * EMU_PER_PX)))
+    outer.set('dist', str(int(dist * EMU_PER_PX)))
+    outer.set('dir', '5400000')  # строго вниз
+    outer.set('rotWithShape', '0')
+    clr = etree.SubElement(outer, qn('a:srgbClr'))
+    clr.set('val', '111C24')
+    etree.SubElement(clr, qn('a:alpha')).set('val', str(int(alpha * 100000)))
+
+
+def weighted_union_area(boxes):
+    """Площадь ОБЪЕДИНЕНИЯ боксов с весами — точно, через сжатие координат (CC-12 Ф0).
+
+    Зачем: `sum(w*h)` считает перекрытие ДВАЖДЫ. Пока блоки укладывались одним потоком,
+    они были дизъюнктны и разницы не было; с зонами и намеренным оверлапом (цифра-подложка
+    под текстом) сумма начала бы врать в сторону «слайд переполнен».
+
+    Точность важна для гейта: на дизъюнктных боксах результат ТОЖДЕСТВЕНЕН сумме, поэтому
+    MIN_AIR не требует перекалибровки — это доказуемо, а не «в пределах погрешности».
+    Растровая маска такого свойства не даёт (квантование двигало бы площадь).
+
+    Вес — доля площади, идущая в чернила (декор весит по контрасту к фону). В ячейке
+    берётся МАКСИМУМ веса: текст поверх бледной подложки не удваивает плотность.
+    """
+    if not boxes:
+        return 0.0
+    xs = sorted({c for b in boxes for c in (b.x, b.x + b.w)})
+    ys = sorted({c for b in boxes for c in (b.y, b.y + b.h)})
+    total = 0.0
+    for i in range(len(xs) - 1):
+        x0, x1 = xs[i], xs[i + 1]
+        cw = x1 - x0
+        if cw <= 0:
+            continue
+        for j in range(len(ys) - 1):
+            y0, y1 = ys[j], ys[j + 1]
+            ch = y1 - y0
+            if ch <= 0:
+                continue
+            weight = 0.0
+            for b in boxes:
+                if b.x <= x0 and x1 <= b.x + b.w and b.y <= y0 and y1 <= b.y + b.h:
+                    if b.weight > weight:
+                        weight = b.weight
+            if weight:
+                total += cw * ch * weight
+    return total
+
+
 class Canvas:
     """Слайд, который знает, что на нём нарисовано, и может себя проверить.
 
@@ -465,17 +707,27 @@ class Canvas:
         self.text_boxes = []
         self.image_boxes = []
 
-    def ink(self, x, y, w, h, bleed=False, kind=None):
-        # bleed=True — элемент СОЗНАТЕЛЬНО уходит в обрез (фото на вылет).
-        # Всё остальное обязано жить внутри полей.
-        # kind: 'text' | 'image' | None — участие в проверке коллизий картинка↔текст.
-        # None — нейтрально (карточки, акцент-полосы, подпись внутри shot-рамки).
-        self.boxes.append((x, y, w, h, bleed))
+    def ink(self, x, y, w, h, bleed=False, kind=None,
+            layer='content', weight=1.0, group=None, declared=None):
+        """Учесть нарисованное. Поля CC-12 (пока все значения дефолтные — поведение
+        не меняется, см. гейт «воздух побитно»):
+        - `layer`  — 'surface' | 'backdrop' | 'content' | 'chrome'. Блок спеки всегда
+                     'content': модель не может объявить свой текст подложкой.
+        - `weight` — доля площади, засчитываемая в чернила (декор весит по контрасту).
+        - `group`  — id составного юнита: карточка и её текст, рамка `shot` и её подпись.
+                     Пары с одинаковым group не проверяются на пересечение — без этого
+                     расширение коллизий немедленно даёт ложные падения.
+        - `declared` — (x, y, w, h) ОБЪЯВЛЕННОЙ геометрии рядом с инком по реальной
+                     ширине строки. Текстбокс шире своей строки: containment обязан
+                     считаться по объявленному, иначе вылет короткой строки не виден.
+        """
+        self.boxes.append(Box(x, y, w, h, bleed, kind, layer, weight, group,
+                              declared if declared is not None else (x, y, w, h)))
         if not bleed:
             if kind == 'text':
-                self.text_boxes.append((x, y, w, h))
+                self.text_boxes.append((x, y, w, h, group))
             elif kind == 'image':
-                self.image_boxes.append((x, y, w, h))
+                self.image_boxes.append((x, y, w, h, group))
 
     def count_accent(self, color, size=None):
         """Учесть акцент-МАССУ (CC-10): зелёный текст кеглем ≥ ACCENT_MASS_MIN или
@@ -528,9 +780,15 @@ class Canvas:
         # этой проверки центрированный тяжёлый слайд молча срезался бы сверху.
         top = MARGIN
         bottom = SLIDE_H - MARGIN
-        for x, y, w, h, bleed in self.boxes:
-            if bleed:
+        left = MARGIN
+        right = SLIDE_W - MARGIN
+        for box in self.boxes:
+            if box.bleed:
                 continue
+            # Containment по ОБЪЯВЛЕННОЙ геометрии (CC-12 Ф0): текстбокс шире своей
+            # строки, и инк по реальной ширине молча пропускал бы вылет короткой строки
+            # за поле — ровно ту ошибку композитора, ради которой проверка и существует.
+            x, y, w, h = box.declared
             if y + h > bottom + OVERFLOW_TOLERANCE:
                 raise CompositionError(
                     f'{self.name}: блок уходит за нижнее поле на {y + h - bottom:.0f} px. '
@@ -543,9 +801,20 @@ class Canvas:
                     f'(вероятно, центрированный контент слишком высок). '
                     f'Поле слайда — не рекомендация: часть мыслей должна уехать на следующий слайд.'
                 )
+            # Ось X (CC-12 Ф0): раньше не проверялась ВООБЩЕ — `col:8 + span:12` даёт
+            # правый край 1978 px при холсте 1280, и это не ловил никто.
+            if x + w > right + OVERFLOW_TOLERANCE:
+                raise CompositionError(
+                    f'{self.name}: блок уходит за правое поле на {x + w - right:.0f} px. '
+                    f'Ширина в колонках: col + span не может выходить за 12-ю колонку.'
+                )
+            if x < left - OVERFLOW_TOLERANCE:
+                raise CompositionError(
+                    f'{self.name}: блок уходит за левое поле на {left - x:.0f} px.'
+                )
 
     def _check_air(self):
-        occupied = sum(w * h for _, _, w, h, _ in self.boxes)
+        occupied = weighted_union_area(self.boxes)
         air = 1 - occupied / (SLIDE_W * SLIDE_H)
         if air < self.MIN_AIR:
             raise CompositionError(
@@ -582,8 +851,12 @@ class Canvas:
         # наступили в demo (.scratch/sell слайд 01); полные коллизии всех блоков и
         # авто-размер контейнеров — отдельный долг ВНЕ CC-06, сюда не расползаемся.
         # bleed-картинки исключены при ink (фон на вылет — текст поверх легален).
-        for ix, iy, iw, ih in self.image_boxes:
-            for tx, ty, tw, th in self.text_boxes:
+        for ix, iy, iw, ih, igroup in self.image_boxes:
+            for tx, ty, tw, th, tgroup in self.text_boxes:
+                # Части одного составного юнита (рамка-пруф и её подпись) — не коллизия
+                # по определению: они нарисованы вместе и знают друг о друге.
+                if igroup is not None and igroup == tgroup:
+                    continue
                 over_x = min(ix + iw, tx + tw) - max(ix, tx)
                 over_y = min(iy + ih, ty + th) - max(iy, ty)
                 if over_x > COLLISION_TOLERANCE and over_y > COLLISION_TOLERANCE:
@@ -600,7 +873,7 @@ class Canvas:
         # вроде «Проверки бинарны») и слайд почти пуст. Картинки без текста — не наш случай.
         if not self.sizes or max(self.sizes) >= ORPHAN_NO_HEADING_BELOW:
             return
-        occupied = sum(w * h for _, _, w, h, _ in self.boxes)
+        occupied = weighted_union_area(self.boxes)
         occ = occupied / (SLIDE_W * SLIDE_H)
         if occ < ORPHAN_MAX_OCCUPANCY:
             raise CompositionError(

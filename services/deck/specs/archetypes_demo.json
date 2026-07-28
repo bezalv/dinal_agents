@@ -1,0 +1,85 @@
+{
+  "slides": [
+    {
+      "bg": "light",
+      "anchor": "top",
+      "layout": "hero",
+      "params": { "mark": "bleed" },
+      "blocks": [
+        { "type": "eyebrow", "text": "ДИНАЛ · ДЛЯ СОБСТВЕННИКОВ БИЗНЕСА", "color": "accent", "gap": 29 },
+        { "type": "heading", "role": "display", "text": "Ваш отдел продаж уже теряет миллионы", "accent": "миллионы", "gap": 19 },
+        { "type": "text", "role": "body", "content": "Тихо.", "span": 9, "gap": 19 },
+        { "type": "text", "role": "body", "content": "Четыре инструмента, которые превращают невидимые потери в управляемые деньги. Всё на реальных цифрах вашей воронки.", "span": 9 }
+      ]
+    },
+    {
+      "bg": "light",
+      "anchor": "top",
+      "layout": "kpi-band",
+      "blocks": [
+        { "type": "eyebrow", "slot": "head", "text": "ГДЕ УТЕКАЮТ ДЕНЬГИ", "color": "accent", "gap": 19 },
+        { "type": "heading", "slot": "head", "role": "h2", "text": "Дело не в том, что менеджеры мало продают", "accent": "мало продают" },
+        { "type": "kpi_row", "slot": "kpi", "items": [
+          { "value": "89,8 млн ₽", "label": "потерянных возможностей в одной воронке, разобрано ИИ" },
+          { "value": "13 млн ₽", "label": "заморожено в 60 сделках, по которым просто перестали работать" }
+        ] },
+        { "type": "hairline", "slot": "foot", "gap": 26 },
+        { "type": "text", "slot": "foot", "role": "body", "content": "106 сделок проиграны по вине менеджера, а не клиента. Это не гипотеза — это выгрузка из реального проекта.", "span": 10 }
+      ]
+    },
+    {
+      "bg": "light",
+      "anchor": "center",
+      "layout": "panel",
+      "params": { "ratio": 45, "fill": "chalk" },
+      "blocks": [
+        { "type": "eyebrow", "text": "02 · ОТКАЗЫ · РЕЗУЛЬТАТ", "color": "accent", "gap": 24 },
+        { "type": "number", "role": "display", "text": "1 132 269 ₽", "color": "accent", "gap": 17 },
+        { "type": "text", "role": "lead", "content": "фактическая возвращённая выручка", "gap": 24 },
+        { "type": "rule", "gap": 27 },
+        { "type": "text", "role": "small", "content": "10 сделок реанимировано из отказа. Каждое сомнительное закрытие падает уведомлением РОПу в реальном времени." },
+        { "type": "shot", "slot": "aside", "source": "2026-07-20_10-42-17.png", "caption": "Панель «Реанимировано из отказа» — кто и сколько вернул" }
+      ]
+    },
+    {
+      "bg": "light",
+      "anchor": "top",
+      "layout": "kpi-band",
+      "blocks": [
+        { "type": "eyebrow", "slot": "head", "text": "КЕЙС · ЗАВОД СВЕТОПРОЗРАЧНЫХ КОНСТРУКЦИЙ", "color": "accent", "gap": 19 },
+        { "type": "heading", "slot": "head", "role": "h2", "text": "Каждый восьмой отказ оказался преждевременным", "accent": "преждевременным" },
+        { "type": "kpi_row", "slot": "kpi", "items": [
+          { "value": "95", "label": "сделок закрыты преждевременно" },
+          { "value": "13%", "label": "доля от всех отказов" },
+          { "value": "6,56 млн ₽", "label": "сумма найденных потерь" },
+          { "value": "51", "label": "сделка на 4,05 млн ₽ — возврат от 60%" }
+        ] },
+        { "type": "hairline", "slot": "foot", "gap": 26 },
+        { "type": "text", "slot": "foot", "role": "body", "content": "Компания уже оплатила привлечение и расчёт, а клиента теряла внутри собственной воронки.", "span": 10 }
+      ]
+    },
+    {
+      "bg": "chalk",
+      "anchor": "bottom",
+      "layout": "backdrop-number",
+      "params": { "glyph": "03", "mark": "corner" },
+      "blocks": [
+        { "type": "number", "role": "hero", "text": "03", "color": "accent", "gap": 24 },
+        { "type": "rule", "gap": 24 },
+        { "type": "heading", "role": "h1", "text": "Тонус", "gap": 16 },
+        { "type": "text", "role": "lead", "content": "Учить менеджеров, не сжигая ваших живых клиентов." }
+      ]
+    },
+    {
+      "bg": "dark",
+      "anchor": "top",
+      "layout": "flow",
+      "blocks": [
+        { "type": "eyebrow", "text": "ЧТО ДАЛЬШЕ", "color": "accent", "gap": 29 },
+        { "type": "heading", "role": "display", "text": "Хотите, чтобы так было у вас?", "accent": "у вас", "span": 10, "gap": 27 },
+        { "type": "text", "role": "body", "content": "Мы возьмём вашу воронку и покажем на ваших цифрах, сколько денег лежит в ней прямо сейчас. Без обещаний волшебной таблетки. Только факты.", "span": 9, "gap": 32 },
+        { "type": "cta", "text": "Разобрать вашу воронку" }
+      ]
+    }
+  ]
+}

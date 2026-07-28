@@ -20,8 +20,38 @@ import { z } from 'zod'
 // точечный акцент, не обои. Запрещённого значения в контракте не существует.
 export const deckBackgroundSchema = z.enum(['dark', 'light', 'chalk'])
 
-// Вертикальная привязка потока блоков: от верхнего поля или по центру рабочей зоны.
-export const deckAnchorSchema = z.enum(['top', 'center'])
+// Вертикальная привязка потока блоков внутри слота: от верхнего поля, по центру или
+// от нижнего края (CC-12: `bottom` нужен слайду-разделу — контент прижат к низу).
+export const deckAnchorSchema = z.enum(['top', 'center', 'bottom'])
+
+// КОМПОЗИЦИОННЫЙ АРХЕТИП слайда (CC-12). Это НЕ бланк с дырками: архетип задаёт только
+// ГЕОМЕТРИЮ ЗОН, содержимое любое. Координат в контракте нет — их разворачивает движок
+// из закрытого реестра (engine/layout.py), поэтому композитор не может ни выдумать
+// координату, ни поехать сеткой. Нет поля — сегодняшний вертикальный поток.
+export const deckArchetypeSchema = z.enum([
+  'flow',            // одноколоночный поток (по умолчанию)
+  'hero',            // асимметричный герой: широкий заголовок, узкое тело
+  'split',           // контент / медиа-зона напротив
+  'panel',           // split + плита в обрез под одной половиной
+  'kpi-band',        // три полосы: заголовок / ряд цифр / подвал
+  'backdrop-number', // гигантская бледная цифра-подложка + контент поверх
+  'full-number',     // цифра-герой во весь слайд
+])
+
+// Именованные зоны архетипа, куда кладётся блок. Декоративные зоны (плита, глиф) сюда
+// НЕ входят: блок спеки всегда контент, пометить свой текст подложкой нельзя.
+export const deckSlotSchema = z.enum(['main', 'aside', 'head', 'kpi', 'foot'])
+
+// Узкие параметры архетипа. `ratio` — ЗАКРЫТЫЙ набор: доля разделителя это дизайн-решение,
+// а не ручка с плавным значением.
+export const deckLayoutParamsSchema = z.strictObject({
+  side: z.enum(['left', 'right']).optional(),
+  ratio: z.union([z.literal(40), z.literal(45), z.literal(50)]).optional(),
+  fill: z.enum(['chalk', 'dark']).optional(),
+  glyph: z.string().min(1).max(3).optional(),
+  // Знак-паттерн: `bleed` — крупный в обрез (титул), `corner` — небольшой в углу (раздел).
+  mark: z.enum(['none', 'corner', 'bleed']).optional(),
+})
 
 // Цветовая РОЛЬ текста/акцента. LLM говорит роль — движок выбирает RGB под фон:
 // strong — доминанта, body — основной, muted — приглушённый, accent — салат (тёмный фон)
@@ -39,10 +69,14 @@ export const imageRegionSchema = z.enum(['flow', 'right', 'full'])
 
 // Место блока на сетке + отступ перед ним. Всё опционально: у движка есть дефолты
 // (col 0, ширина по контенту, gap 0). col — 0-11, span — 1-12, gap — px ≥ 0.
+// CC-12: `col`/`span` ЛОКАЛЬНЫ к слоту (в `flow` — как раньше, к рабочей области).
+// Запрещать их вне flow нельзя: `span` стоит почти в половине реальных блоков — запрет
+// превратил бы главную привычку модели в самый частый класс схемных ошибок.
 const gridFields = {
   col: z.number().int().min(0).max(11).optional(),
   span: z.number().int().min(1).max(12).optional(),
   gap: z.number().min(0).optional(),
+  slot: deckSlotSchema.optional(),
 }
 const colorField = { color: deckColorRoleSchema.optional() }
 
@@ -176,6 +210,23 @@ export const shotBlockSchema = z.strictObject({
   ...gridFields,
 })
 
+// Волосяная линия-разделитель (CC-12): тонкая линия CHALK_LINE во всю ширину слота.
+// Без неё подвал kpi-band не отделяется от ряда цифр — в ручном ряду B это делает
+// именно линия, а не отступ.
+export const hairlineBlockSchema = z.strictObject({
+  type: z.literal('hairline'),
+  ...gridFields,
+})
+
+// Кнопка-плашка призыва к действию (CC-12): салатовая плашка с текстом внутри.
+// `text` — СЛОВА АВТОРА, поэтому блок обязан быть заведён во всех обходчиках
+// (дословность, типографика чисел, раскладка скринов, ремонт).
+export const ctaBlockSchema = z.strictObject({
+  type: z.literal('cta'),
+  text: z.string().min(1),
+  ...gridFields,
+})
+
 export const deckBlockSchema = z.discriminatedUnion('type', [
   eyebrowBlockSchema,
   headingBlockSchema,
@@ -189,6 +240,8 @@ export const deckBlockSchema = z.discriminatedUnion('type', [
   imageBlockSchema,
   shotBlockSchema,
   kpiRowBlockSchema,
+  hairlineBlockSchema,
+  ctaBlockSchema,
 ])
 
 export const deckSlideSchema = z.strictObject({
@@ -197,8 +250,26 @@ export const deckSlideSchema = z.strictObject({
   // CC-10: деликатный знак-паттерн (бледный фирменный знак в углу) — фон-текстура
   // слайда-раздела/титула вместо сплошной заливки. Позицию/размер/бледность решает движок.
   mark: z.boolean().optional(),
+  // CC-12: композиционный архетип и его узкие параметры. Нет поля — `flow`, то есть
+  // сегодняшняя раскладка: старые спеки (в том числе лежащие в БД `pendingLayout`)
+  // остаются валидными и рендерятся ровно как раньше.
+  layout: deckArchetypeSchema.optional(),
+  params: deckLayoutParamsSchema.optional(),
   blocks: z.array(deckBlockSchema).min(1),
 })
+
+// Совместимость «архетип -> его слоты». Экспортируется как ДАННЫЕ, а не как комментарий:
+// зеркалится тестом-паритетом с engine/layout.py и JSON Schema, чтобы три копии реестра
+// не разъехались молча.
+export const ARCHETYPE_SLOTS: Record<DeckArchetype, DeckSlot[]> = {
+  flow: ['main'],
+  hero: ['main'],
+  split: ['main', 'aside'],
+  panel: ['main', 'aside'],
+  'kpi-band': ['head', 'kpi', 'foot'],
+  'backdrop-number': ['main'],
+  'full-number': ['main'],
+}
 
 export const deckSpecSchema = z.strictObject({
   slides: z.array(deckSlideSchema).min(1),
@@ -206,6 +277,9 @@ export const deckSpecSchema = z.strictObject({
 
 export type DeckBackground = z.infer<typeof deckBackgroundSchema>
 export type DeckAnchor = z.infer<typeof deckAnchorSchema>
+export type DeckArchetype = z.infer<typeof deckArchetypeSchema>
+export type DeckSlot = z.infer<typeof deckSlotSchema>
+export type DeckLayoutParams = z.infer<typeof deckLayoutParamsSchema>
 export type DeckColorRole = z.infer<typeof deckColorRoleSchema>
 export type HeadingRole = z.infer<typeof headingRoleSchema>
 export type TextRole = z.infer<typeof textRoleSchema>

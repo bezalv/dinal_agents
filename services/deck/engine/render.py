@@ -21,14 +21,53 @@ from pptx.enum.text import PP_ALIGN
 
 from .brand import (
     ACCENT_FACE, CHALK, CHALK_LINE, CHARCOAL, COLUMNS, CompositionError, GREEN_DARK,
-    LINE_BASE, MARGIN, SALAT, SLIDE_H, SLIDE_W, TEXT_BODY_ON_DARK, TEXT_BODY_ON_LIGHT,
-    TEXT_MUTED_ON_DARK, TEXT_MUTED_ON_LIGHT, TYPE, WHITE, Canvas, background, col,
-    image_contain, measure, px, rect, slide_number, text_block, text_line_width,
-    text_width, wrap_lines,
+    LINE_BASE, MARGIN, PATTERN, PATTERN_ON_DARK, SALAT, SLIDE_H, SLIDE_W,
+    TEXT_BODY_ON_DARK, TEXT_BODY_ON_LIGHT, TEXT_MUTED_ON_DARK, TEXT_MUTED_ON_LIGHT,
+    TYPE, WHITE, Canvas, accent_segments, background, col, contrast_weight, glyph_text,
+    image_contain, measure, measure_rich, px, rect, shadow, slide_number, text_block,
+    text_line_width, text_width, wrap_lines,
 )
 from pptx.dml.color import RGBColor
 
+# ЕДИНЫЙ ИСТОЧНИК ГЕОМЕТРИИ (CC-12 Ф1): координаты, замер и ритм живут в layout.py.
+# Рисование, проверки, дек-предупреждения и пре-чек ремонта обязаны читать ОДНО и то же —
+# иначе получаются две расходящиеся модели мира: рисуем по одной, проверяем по другой.
+from .layout import (
+    CARD_PAD as _CARD_PAD,
+    CTA_PAD_X as _CTA_PAD_X,
+    CTA_PAD_Y as _CTA_PAD_Y,
+    CTA_ROLE as _CTA_ROLE,
+    HAIRLINE_H as _HAIRLINE_H,
+    FIELD_LABEL_GAP as _FIELD_LABEL_GAP,
+    FIELD_ROW_GAP as _FIELD_ROW_GAP,
+    FIELD_STRETCH_CAP as _FIELD_STRETCH_CAP,
+    FIELD_TEXT_ROLE as _FIELD_TEXT_ROLE,
+    KPI_LABEL_GAP as _KPI_LABEL_GAP,
+    KPI_MIN_COL as _KPI_MIN_COL,
+    PARA_GAP as _PARA_GAP,
+    SHOT_CAPTION_GAP as _SHOT_CAPTION_GAP,
+    SHOT_DEFAULT_H as _SHOT_DEFAULT_H,
+    SHOT_PAD as _SHOT_PAD,
+    STEP_ROW_GAP as _STEP_ROW_GAP,
+    as_paras as _as_paras,
+    cta_width as _cta_width,
+    decor_items,
+    kpi_columns as _kpi_columns,
+    kpi_gutter as _kpi_gutter,
+    layout_issues,
+    shot_caption_h as _shot_caption_h,
+    measure_block,
+    measure_paras as _measure_paras,
+    resolve_layout,
+    resolve_zones,
+    steps_geometry,
+)
+
 _SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema" / "spec.schema.json"
+
+# `_render_block` принимает прямоугольник в параметре с именем `rect` и тем самым затеняет
+# одноимённый примитив. Алиас — чтобы рисование фигур внутри него оставалось возможным.
+_rect = rect
 
 # Фон слайда -> заливка. Роль, а не RGB: движок решает конкретный цвет.
 # CC-10: сплошного зелёного фона (accent) больше НЕТ — светлая база, dark редкий.
@@ -48,48 +87,6 @@ _DEFAULT_ROLE = {
     # KPI-цифры по умолчанию угольные; зелёная (color: accent) — акцент-масса слайда.
     "kpi_row": "strong",
 }
-
-# Межпараграфный и пошаговый ритм (px).
-_PARA_GAP = 10
-_STEP_ROW_GAP = 32
-_CARD_PAD = 24
-# shot (CC-06) — приложенный СКРИНШОТ как вставка-доказательство. Чужая картинка
-# (Bitrix оранжево-синий) живёт в НЕЙТРАЛЬНОЙ рамке-пруфе: тонкий контур НЕ бренд-цвета
-# (CHALK_LINE / muted на тёмном), скрин contain с паддингом внутри, подпись small muted
-# внизу рамки. Дизайн-код держит ТЕКСТ слайда; на скрин он не натягивается.
-# Эталон — .scratch/sell/sell-sheet.jpg слайд 04.
-_SHOT_PAD = 16
-_SHOT_DEFAULT_H = 320
-_SHOT_CAPTION_GAP = 8
-# Right-зона: рамка НЕ во всю рабочую высоту (стена 35% чернил валит воздух на любом
-# живом слайде), а ~60% по центру — как в эталоне sell-04. Калибровано на primary CC-06.
-_SHOT_RIGHT_DEFAULT_H = 360
-# KPI-ряд (CC-10): колонка = ширина СВОЕЙ цифры одной строкой (min — под подпись),
-# сумма ряда обязана влезть в блок — иначе роняем (меньше цифр в ряду / короче значение).
-# Цифра НЕ переносится: неразрывные шпации внутри числа — не точки переноса (замер
-# text_line_width, не wrap_lines). Подпись переносится свободно (small, 2-3 строки — норма).
-_KPI_LABEL_GAP = 10
-_KPI_COL_GUTTER = 48
-_KPI_MIN_COL = 150
-# Watermark-знак (CC-10): бледный фирменный знак в правом-нижнем углу слайда-раздела.
-# Позиция/размер — детерминированно здесь; в контракте только флаг слайда `mark`.
-_MARK_WIDTH = 430
-# labeled-строки (fields) — закон близости: метка ЛИПНЕТ к своему тексту (пара «лейбл→текст»
-# читается как один блок), а РАЗНЫЕ поля разведены крупным воздухом. Иначе три поля идут
-# встык одинаковым ритмом и глаз не видит границ. Большой межблочный зазор ещё и распределяет
-# контент по высоте, убирая нижнюю мёртвую зону на плотных слайдах-шагах (правка Сани).
-_FIELD_LABEL_GAP = 6
-# Базовый интервал между полями — МИНИМУМ (плотный слайд остаётся компактным);
-# на свободных слайдах растяжка (2b в _render_slide) добирает воздух сама.
-_FIELD_ROW_GAP = 28
-# Кегль текста поля: body (20px = 30px в пересчёте на 1080p), НЕ small (16px = 24px —
-# нижняя граница читаемости с экрана). Заодно даёт контраст пары: метка 14 / текст 20.
-_FIELD_TEXT_ROLE = "body"
-# Вертикальное распределение (правка Сани, «низ мёртвый»): остаток высоты рабочей зоны
-# уходит в межполевые интервалы ПОСЛЕДНЕГО fields-блока — поля растягиваются вниз.
-# Потолок добавки на один интервал, чтобы 2 поля на лёгком слайде не разлетались.
-_FIELD_STRETCH_CAP = 72
-
 
 def _is_dark(bg):
     return bg == "dark"
@@ -117,93 +114,6 @@ def _block_color(block, bg):
     return resolve_color(role, bg)
 
 
-def _block_xw(block):
-    col_i = block.get("col", 0)
-    span = block.get("span", COLUMNS - col_i)
-    return col(col_i, span)
-
-
-def _measure_paras(paras, role, w):
-    """Высота блока из нескольких абзацев: сумма замеров + межпараграфный ритм."""
-    if not paras:
-        return 0.0
-    return sum(measure(p, role, w) for p in paras) + _PARA_GAP * (len(paras) - 1)
-
-
-def _as_paras(content):
-    return content if isinstance(content, (list, tuple)) else [content]
-
-
-# ---------------------------------------------------------------- измерение блока
-
-def _steps_geometry():
-    """Геометрия шага: узкая колонка номера слева, текст с отступом в 2 колонки."""
-    text_x = col(2)[0]
-    text_w = col(2, COLUMNS - 4)[1]  # от 2-й колонки, оставляя правое поле
-    return text_x, text_w
-
-
-def measure_block(block):
-    """Высота блока в потоке (px). Картинки вне потока сюда не приходят."""
-    t = block["type"]
-    x, w = _block_xw(block)
-
-    if t == "eyebrow":
-        return measure(block["text"], "eyebrow", w)
-    if t == "heading":
-        return measure(block["text"], block["role"], w)
-    if t == "number":
-        return measure(block["text"], block["role"], w)
-    if t == "text":
-        return _measure_paras(_as_paras(block["content"]), block["role"], w)
-    if t == "list":
-        lines = [f"—  {it}" for it in block["items"]]
-        return _measure_paras(lines, block["role"], w)
-    if t == "card":
-        role = block.get("role", "small")
-        inner = _measure_paras(block["paras"], role, w - 2 * _CARD_PAD)
-        return inner + 2 * _CARD_PAD
-    if t == "rule":
-        return 6.0
-    if t == "steps":
-        _, text_w = _steps_geometry()
-        total = 0.0
-        for item in block["items"]:
-            th = measure(item["text"], "h3", text_w)
-            nh = measure(item["num"], "h1", 150)
-            total += max(th, nh, 56) + _STEP_ROW_GAP
-        return total
-    if t == "fields":
-        total = 0.0
-        for item in block["items"]:
-            total += (measure(item["label"], "eyebrow", w) + _FIELD_LABEL_GAP
-                      + measure(item["text"], _FIELD_TEXT_ROLE, w) + _FIELD_ROW_GAP)
-        return total - _FIELD_ROW_GAP if block["items"] else 0.0
-    if t == "image":
-        # image в потоке (region flow / отсутствует, без bleed) — высота задаётся явно.
-        return float(block.get("height", 240))
-    if t == "shot":
-        # Рамка-пруф в потоке: высота рамки задаётся явно (или дефолт). Подпись живёт
-        # ВНУТРИ рамки (нижняя полоса) — отдельной высоты не добавляет.
-        return float(block.get("height", _SHOT_DEFAULT_H))
-    if t == "kpi_row":
-        # Цифра (kpi, одна строка) + подпись (small, переносится). Высота — по самой
-        # высокой подписи в СВОЕЙ колонке (ширины колонок — по цифрам, см. _kpi_columns).
-        widths = _kpi_columns(block)
-        kpi_h = TYPE["kpi"]["size"] * TYPE["kpi"]["lh"] * LINE_BASE
-        label_h = max(measure(item["label"], "small", cw)
-                      for item, cw in zip(block["items"], widths))
-        return kpi_h + _KPI_LABEL_GAP + label_h
-    raise ValueError(f"неизвестный тип блока: {t!r}")
-
-
-def _kpi_columns(block):
-    """Ширины колонок KPI-ряда: каждая — по СВОЕЙ цифре одной строкой, но не уже
-    _KPI_MIN_COL (подписи нужно где жить)."""
-    return [max(text_line_width(item["value"], "kpi"), _KPI_MIN_COL)
-            for item in block["items"]]
-
-
 # --------------------------------------------------------------- отрисовка блока
 
 def _draw_text(c, paras, role, x, y, w, color, count_size=True):
@@ -218,7 +128,10 @@ def _draw_text(c, paras, role, x, y, w, color, count_size=True):
     h = _measure_paras(paras, role, w)
     text_block(c.slide, paras if len(paras) > 1 else paras[0], role, x, y, w, h + 4, color=color)
     ink_w = min(w, max((text_width(p, role, w) for p in paras), default=0.0))
-    c.ink(x, y, ink_w, h, kind='text')
+    # Инк — по РЕАЛЬНОЙ ширине строки (честный воздух), containment — по ОБЪЯВЛЕННОЙ
+    # ширине бокса (CC-12 Ф0): короткая строка в боксе, вылезающем за поле, — дефект
+    # раскладки, который при инке по строке был не виден.
+    c.ink(x, y, ink_w, h, kind='text', declared=(x, y, w, h))
     if count_size:
         c.sizes.append(TYPE[role]["size"])
     c.count_accent(color, TYPE[role]["size"])
@@ -234,25 +147,20 @@ def _draw_accent_heading(c, block, x, y, w, bg):
     role = block["role"]
     text = block["text"]
     accent = block["accent"]
-    idx = text.find(accent)
-    if idx < 0:
+    parts = accent_segments(text, accent)
+    if parts is None:
         raise CompositionError(
             f"{c.name}: accent-слово {accent!r} не является подстрокой заголовка — "
             f"акцент указывает НА слова автора, не заменяет их."
         )
     base_color = resolve_color(block.get("color") or "strong", bg)
     accent_color = resolve_color("accent", bg)
+    segments = [(t, ov, accent_color if ov else base_color) for t, ov in parts]
 
-    segments = []
-    if idx > 0:
-        segments.append((text[:idx], None, base_color))
-    segments.append((accent, dict(ACCENT_FACE), accent_color))
-    if idx + len(accent) < len(text):
-        segments.append((text[idx + len(accent):], None, base_color))
-
-    # Замер — шрифтом роли на весь текст: Light Italic уже, чем bold, оценка сверху —
-    # безопасно для полей (перелёт словится раньше, чем случится).
-    h = measure(text, role, w)
+    # Замер учитывает РЕАЛЬНЫЕ начертания сегментов (Ф3): Light Italic заметно уже
+    # ExtraBold, и прежняя «оценка сверху» одним шрифтом роли насчитывала лишнюю строку.
+    # Деление на сегменты берётся из brand.accent_segments — того же, что рисует текст.
+    h = measure_rich(parts, role, w)
     rich_text_block(c.slide, segments, role, x, y, w, h + 4)
     ink_w = min(w, text_width(text, role, w))
     c.ink(x, y, ink_w, h, kind='text')
@@ -260,9 +168,11 @@ def _draw_accent_heading(c, block, x, y, w, bg):
     c.count_accent(accent_color, TYPE[role]["size"])
 
 
-def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
+def _render_block(c, block, rect, bg, photos_dir, missing, extra_field_gap=0.0):
+    """Нарисовать блок в ЗАДАННОМ прямоугольнике. Координаты приходят из
+    layout.resolve_layout — рендер их не пересчитывает (CC-12 Ф1: один источник)."""
     t = block["type"]
-    x, w = _block_xw(block)
+    x, y, w = rect
     color = _block_color(block, bg)
 
     if t in ("eyebrow", "heading", "number"):
@@ -308,12 +218,12 @@ def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
         return
 
     if t == "steps":
-        text_x, text_w = _steps_geometry()
+        text_x, text_w, num_w = steps_geometry(x, w)
         num_color = _STEP_NUM_DARK if _is_dark(bg) else CHALK_LINE
         txt_color = resolve_color("strong", bg)
         yy = y
         for item in block["items"]:
-            nh = _draw_text(c, item["num"], "h1", MARGIN, yy, 150, num_color)
+            nh = _draw_text(c, item["num"], "h1", x, yy, num_w, num_color)
             th = _draw_text(c, item["text"], "h3", text_x, yy, text_w, txt_color)
             yy += max(th, nh, 56) + _STEP_ROW_GAP
         return
@@ -334,7 +244,7 @@ def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
         return
 
     if t == "image":
-        _place_flow_image(c, block, y, photos_dir, missing)
+        _place_flow_image(c, block, (x, y, w), photos_dir, missing)
         return
 
     if t == "shot":
@@ -345,12 +255,35 @@ def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
         _draw_shot(c, block, x, y, w, h, bg, photos_dir, missing)
         return
 
+    if t == "hairline":
+        # Волосяная отбивка: делит смысл, не кричит. Всегда линия фона, никогда не акцент.
+        line = TEXT_MUTED_ON_DARK if _is_dark(bg) else CHALK_LINE
+        _rect(c.slide, x, y, w, _HAIRLINE_H, fill=line)
+        c.ink(x, y, w, _HAIRLINE_H, kind='decor')
+        return
+
+    if t == "cta":
+        # Плашка-кнопка: салат + угольный текст. Единственный элемент, который выглядит
+        # нажимаемым, — поэтому он всегда акцент-масса и считается в бюджет акцентов.
+        cw = _cta_width(block, w)
+        text_w = cw - 2 * _CTA_PAD_X
+        text_h = measure(block["text"], _CTA_ROLE, text_w)
+        h = text_h + 2 * _CTA_PAD_Y
+        _rect(c.slide, x, y, cw, h, fill=SALAT)
+        text_block(c.slide, block["text"], _CTA_ROLE, x + _CTA_PAD_X, y + _CTA_PAD_Y,
+                   text_w, text_h + 4, color=CHARCOAL)
+        c.ink(x, y, cw, h, kind='decor')
+        c.sizes.append(TYPE[_CTA_ROLE]["size"])
+        c.count_accent(SALAT)
+        return
+
     if t == "kpi_row":
         # KPI-ряд (CC-10): колонки по цифрам (см. _kpi_columns). Ряд шире блока —
         # дефект вёрстки (₽/млн уехали бы) — роняем с внятной причиной, а не рисуем криво.
         items = block["items"]
-        widths = _kpi_columns(block)
-        total = sum(widths) + _KPI_COL_GUTTER * (len(items) - 1)
+        widths = _kpi_columns(block, w)
+        gutter = _kpi_gutter(block, w)
+        total = sum(widths) + gutter * (len(items) - 1)
         if total > w + 1:
             raise CompositionError(
                 f'{c.name}: KPI-ряд шире блока на {total - w:.0f} px '
@@ -364,34 +297,46 @@ def _render_block(c, block, y, bg, photos_dir, missing, extra_field_gap=0.0):
             _draw_text(c, item["value"], "kpi", xx, y, cw + 8, value_color)
             _draw_text(c, item["label"], "small", xx, y + kpi_h + _KPI_LABEL_GAP, cw,
                        label_color, count_size=False)
-            xx += cw + _KPI_COL_GUTTER
+            xx += cw + gutter
         return
 
     raise ValueError(f"неизвестный тип блока: {t!r}")
 
 
 def _draw_shot(c, block, x, y, w, h, bg, photos_dir, missing):
-    """Нейтральная рамка-пруф: тонкий контур (НЕ бренд-цвет), скрин contain с паддингом,
-    подпись small muted в нижней полосе рамки. Рамка целиком — image-зона для коллизий;
-    подпись внутри рамки — нейтральна (часть юнита, не внешний текст)."""
+    """Рамка-пруф под чужой скриншот: белое поле, тонкий нейтральный контур (НЕ бренд-цвет),
+    мягкая тень, скрин contain внутри. Подпись — СНАРУЖИ, под рамкой (Ф3).
+
+    `h` — высота всего юнита. Подпись раньше жила в нижней полосе рамки и читалась как
+    часть самого интерфейса на скриншоте: пояснение выглядело строкой чужого продукта.
+    Снаружи она однозначно наша. Рамка и подпись — один `group`: их взаимное перекрытие
+    не может быть коллизией по определению.
+    """
     line_color = TEXT_MUTED_ON_DARK if _is_dark(bg) else CHALK_LINE
-    rect(c.slide, x, y, w, h, fill=None, line=line_color, line_w=1)
-    c.ink(x, y, w, h, kind='image')
-
     caption = block.get("caption")
-    inner_w = w - 2 * _SHOT_PAD
-    caption_h = measure(caption, "small", inner_w) if caption else 0.0
-    img_h = h - 2 * _SHOT_PAD - (caption_h + _SHOT_CAPTION_GAP if caption else 0.0)
+    caption_h = _shot_caption_h(block, w)
+    frame_h = h - caption_h
+    group = f"shot-{id(block)}"
 
+    frame = rect(c.slide, x, y, w, frame_h,
+                 fill=None if _is_dark(bg) else WHITE, line=line_color, line_w=1)
+    if not _is_dark(bg):
+        shadow(frame)
+    c.ink(x, y, w, frame_h, kind='image', group=group)
+
+    inner_w = w - 2 * _SHOT_PAD
+    img_h = frame_h - 2 * _SHOT_PAD
     path = _resolve_photo(block["source"], photos_dir, missing)
     if path is not None and img_h > 0:
         image_contain(c.slide, path, x + _SHOT_PAD, y + _SHOT_PAD, inner_w, img_h)
 
     if caption:
         cap_color = TEXT_MUTED_ON_DARK if _is_dark(bg) else TEXT_MUTED_ON_LIGHT
-        text_block(c.slide, caption, "small", x + _SHOT_PAD,
-                   y + _SHOT_PAD + img_h + _SHOT_CAPTION_GAP, inner_w, caption_h + 4,
-                   color=cap_color)
+        cap_y = y + frame_h + _SHOT_CAPTION_GAP
+        text_block(c.slide, caption, "small", x, cap_y, w,
+                   caption_h - _SHOT_CAPTION_GAP + 4, color=cap_color,
+                   align=PP_ALIGN.CENTER)
+        c.ink(x, cap_y, w, caption_h - _SHOT_CAPTION_GAP, kind='text', group=group)
         c.sizes.append(TYPE["small"]["size"])
 
 
@@ -404,8 +349,8 @@ def _resolve_photo(source, photos_dir, missing):
     return path
 
 
-def _place_flow_image(c, block, y, photos_dir, missing):
-    x, w = _block_xw(block)
+def _place_flow_image(c, block, rect, photos_dir, missing):
+    x, y, w = rect
     h = float(block.get("height", 240))
     path = _resolve_photo(block["source"], photos_dir, missing)
     if path is None:
@@ -418,58 +363,69 @@ def _place_flow_image(c, block, y, photos_dir, missing):
     c.ink(x, y, w, h)
 
 
-def _place_out_of_flow_image(c, block, photos_dir, missing):
-    """Картинка на вылет: region right — правая зона до края; full — весь слайд."""
+def _place_out_of_flow_image(c, block, rect, photos_dir, missing):
+    """Картинка на вылет. Прямоугольник приходит из layout.out_of_flow_rect."""
     path = _resolve_photo(block["source"], photos_dir, missing)
-    region = block.get("region")
-    focus = tuple(block.get("focus", (0.5, 0.5)))
-    if region == "full":
-        x, y, w, h = 0, 0, SLIDE_W, SLIDE_H
-    else:  # right (или bleed без региона) — правая зона от col до правого края
-        col_i = block.get("col", 7)
-        x = col(col_i)[0]
-        y, w, h = 0, SLIDE_W - x, SLIDE_H
     if path is None:
         return
+    x, y, w, h = rect
+    focus = tuple(block.get("focus", (0.5, 0.5)))
     c.picture(path, x, y, w, h, focus=focus, bleed=True)
 
 
-def _place_right_shot(c, block, bg, photos_dir, missing):
+def _place_right_shot(c, block, rect, bg, photos_dir, missing):
     """shot region:right — рамка-пруф в правой зоне ВНУТРИ полей (не на вылет: чужая
     картинка живёт в аккуратной зоне, не фоном). Слева остаётся текстовая колонка.
-    `col` задаёт левый край зоны (деф. 6 = правая половина); `height` — фикс высоты
-    (центрируется по вертикали), иначе рамка на всю рабочую высоту."""
-    ci = block.get("col", 6)
-    x = col(ci)[0]
-    w = SLIDE_W - MARGIN - x
-    h = float(block.get("height", _SHOT_RIGHT_DEFAULT_H))
-    y = MARGIN + (SLIDE_H - 2 * MARGIN - h) / 2
+    Геометрию зоны считает layout.out_of_flow_rect."""
+    x, y, w, h = rect
     _draw_shot(c, block, x, y, w, h, bg, photos_dir, missing)
-
-
-def _is_out_of_flow(block):
-    if block["type"] == "image":
-        return block.get("bleed") or block.get("region") in ("right", "full")
-    # shot region:right — рамка-пруф в правой зоне (эталон sell-sheet слайд 04):
-    # текст слайда живёт слева в дизайн-коде, скрин — в своей зоне справа, вне потока.
-    return block["type"] == "shot" and block.get("region") == "right"
 
 
 # --------------------------------------------------------------------- слайд
 
-_MARK_PATH = Path(__file__).resolve().parent / "assets" / "mark_pale.png"
-# Пропорции знака святы: 589x451 (брендбук). Ширину задаём — высота следует.
-_MARK_AR = 451 / 589
+# Знак-паттерн двух режимов рисуется РАЗНЫМИ ассетами, и это не украшательство:
+# `bleed` — крупный фон-текстура, он обязан быть бледным, иначе спорит с заголовком;
+# `corner` — маленький акцент в углу, бледным он выглядит грязным контуром, а не знаком.
+_MARK_PATHS = {
+    "bleed": Path(__file__).resolve().parent / "assets" / "mark_pale.png",
+    "corner": Path(__file__).resolve().parent / "assets" / "mark_color.png",
+}
+
+# Заливка плиты по роли (композитор называет роль, RGB выбирает движок).
+_PLATE_FILL = {"chalk": CHALK, "dark": CHARCOAL}
 
 
-def _place_mark(slide):
-    slide.shapes.add_picture(
-        str(_MARK_PATH),
-        px(SLIDE_W - _MARK_WIDTH * 0.82),
-        px(SLIDE_H - _MARK_WIDTH * _MARK_AR * 0.72),
-        px(_MARK_WIDTH),
-        px(_MARK_WIDTH * _MARK_AR),
-    )
+def _render_decor(c, slide_spec, bg):
+    """Декор слайда: плита, цифра-подложка, знак. Геометрия — из decor_items (тот же
+    источник, что у блоков), масса — по КОНТРАСТУ к фону.
+
+    Раньше фоновая плашка не инкалась вовсе («это не контент»). Для меловой плиты на белом
+    это почти правда, для угольной — нет: она забирает половину слайда, и без веса воздух
+    считался бы по пустому холсту.
+    """
+    bg_color = BG_FILL[bg]
+    # Декор инкается КАК BLEED сознательно: поля слайда — закон для контента, а плита в
+    # обрез, подложка за краем и знак навылет пересекают их по замыслу. `bleed` снимает
+    # проверку границ, но НЕ освобождает от массы — вес по контрасту всё равно уходит
+    # в воздух, поэтому «залить слайд бесплатно» по-прежнему нельзя.
+    for item in decor_items(slide_spec):
+        if item.kind == "plate":
+            fill = _PLATE_FILL[item.payload]
+            rect(c.slide, item.x, item.y, item.w, item.h, fill=fill)
+            c.ink(item.x, item.y, item.w, item.h, bleed=True, layer='surface',
+                  weight=contrast_weight(fill, bg_color))
+        elif item.kind == "glyph":
+            color = PATTERN_ON_DARK if _is_dark(bg) else PATTERN
+            glyph_text(c.slide, item.payload, item.h, item.x, item.y, item.w, item.h, color)
+            c.ink(item.x, item.y, item.w, item.h, bleed=True, layer='backdrop',
+                  weight=contrast_weight(color, bg_color))
+        elif item.kind == "mark":
+            c.slide.shapes.add_picture(str(_MARK_PATHS[item.payload]), px(item.x), px(item.y),
+                                       px(item.w), px(item.h))
+            # Бледный знак весит как паттерн, цветной — как настоящая графика.
+            tone = SALAT if item.payload == "corner" else PATTERN
+            c.ink(item.x, item.y, item.w, item.h, bleed=True, layer='chrome',
+                  weight=contrast_weight(tone, bg_color))
 
 
 def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
@@ -481,54 +437,29 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
     background(slide, prs, BG_FILL[bg])
     c = Canvas(slide, f"слайд {index:02d} ({bg})")
 
-    # CC-10: деликатный знак-паттерн — фон-ТЕКСТУРА (бледный, в правом-нижнем углу,
-    # частично на вылет). НЕ инкается: это не контент, воздух он не ест.
-    if slide_spec.get("mark"):
-        _place_mark(slide)
+    # Декор (плита / цифра-подложка / знак) — под контентом, но НЕ бесплатно: масса
+    # каждого элемента считается по контрасту к фону (CC-12 Ф3).
+    _render_decor(c, slide_spec, bg)
 
-    flow = [b for b in blocks if not _is_out_of_flow(b)]
-    oof = [b for b in blocks if _is_out_of_flow(b)]
+    # Вся геометрия — из ОДНОГО источника (CC-12 Ф1). Рендер ничего не пересчитывает:
+    # что нарисовано, то и проверено, расходиться нечему.
+    items = resolve_layout(slide_spec)
 
     # 1) фоновый слой — картинки на вылет (под контентом) и shot-рамки правой зоны
-    for b in oof:
-        if b["type"] == "shot":
-            _place_right_shot(c, b, bg, photos_dir, missing)
+    for item in items:
+        if item.kind != "oof":
+            continue
+        rect4 = (item.x, item.y, item.w, item.h)
+        if item.block["type"] == "shot":
+            _place_right_shot(c, item.block, rect4, bg, photos_dir, missing)
         else:
-            _place_out_of_flow_image(c, b, photos_dir, missing)
+            _place_out_of_flow_image(c, item.block, rect4, photos_dir, missing)
 
-    # 2) двухпроходная укладка потока: сначала меряем, потом ставим стартовый y
-    heights = [measure_block(b) for b in flow]
-    gaps = [b.get("gap", 0) for b in flow]
-    stack_h = sum(heights) + sum(gaps[:-1]) if flow else 0.0
-    work_top, work_bottom = MARGIN, SLIDE_H - MARGIN
-
-    # 2b) вертикальное распределение (правка Сани, «верх плотный — низ мёртвый»):
-    # свободный остаток рабочей зоны уходит в интервалы МЕЖДУ полями последнего
-    # fields-блока — служебные поля растягиваются вниз, а не висят под заголовком
-    # плотной колонной. Потолок _FIELD_STRETCH_CAP держит лёгкие слайды от разлёта.
-    # Держать синхронно с deck_warnings._effective_fill.
-    extra_field_gap = 0.0
-    fields_i = next((i for i in range(len(flow) - 1, -1, -1) if flow[i]["type"] == "fields"), None)
-    if fields_i is not None:
-        n_stretch = len(flow[fields_i]["items"]) - 1
-        leftover = (work_bottom - work_top) - stack_h
-        if n_stretch > 0 and leftover > 0:
-            extra_field_gap = min(_FIELD_STRETCH_CAP, leftover / n_stretch)
-            heights[fields_i] += extra_field_gap * n_stretch
-            stack_h += extra_field_gap * n_stretch
-
-    if anchor == "center":
-        # НЕ клампим к MARGIN: если стек выше рабочей зоны, стартовый y уходит ВЫШЕ
-        # верхнего поля — и _check_bounds роняет сборку по верху (п.1). Молчаливого
-        # среза сверху быть не должно: перегруженный центр — сигнал переразложить.
-        y = work_top + (work_bottom - work_top - stack_h) / 2
-    else:
-        y = work_top
-
-    for i, (b, h, gap) in enumerate(zip(flow, heights, gaps)):
-        _render_block(c, b, y, bg, photos_dir, missing,
-                      extra_field_gap=extra_field_gap if i == fields_i else 0.0)
-        y += h + gap
+    # 2) поток: блоки уже уложены (двухпроходка + растяжка fields живут в layout)
+    for item in items:
+        if item.kind == "flow":
+            _render_block(c, item.block, (item.x, item.y, item.w), bg, photos_dir, missing,
+                          extra_field_gap=item.extra)
 
     # 3) логотип на первом и последнем слайде (как в прототипе), затем номер слайда
     if index == 1 or index == total:
@@ -614,27 +545,31 @@ def deck_warnings(spec):
 
     # 3) Вертикальный баланс (правка Сани): «верх плотный — низ мёртвый» проходит чеки
     #    воздуха (они меряют СКОЛЬКО пустоты, не ГДЕ). Ловим слайды, где плотный стек
-    #    (≥3 блоков) занимает меньше ~55% рабочей высоты — с учётом fields-растяжки
-    #    (держать синхронно с _render_slide 2b). «Одна мысль» (1-2 блока) — легитимна.
+    #    (≥3 блоков) занимает меньше ~55% рабочей высоты. «Одна мысль» (1-2 блока) —
+    #    легитимна. CC-12 Ф1: заполненность считается по resolve_layout — ТОМУ ЖЕ
+    #    источнику, по которому слайд рисуется. Раньше формула стека и растяжки жила
+    #    здесь ВТОРОЙ копией и молча разошлась бы с рендером при первой же правке.
     work_h = SLIDE_H - 2 * MARGIN
     for idx, s in enumerate(slides, 1):
-        flow = [b for b in s.get("blocks", []) if not _is_out_of_flow(b)]
-        if len(flow) < 3:
+        flow_items = [it for it in resolve_layout(s) if it.kind == "flow"]
+        if len(flow_items) < 3:
             continue
-        heights = [measure_block(b) for b in flow]
-        gaps = [b.get("gap", 0) for b in flow]
-        stack = sum(heights) + sum(gaps[:-1])
-        fields_i = next((i for i in range(len(flow) - 1, -1, -1) if flow[i]["type"] == "fields"), None)
-        if fields_i is not None:
-            n_stretch = len(flow[fields_i]["items"]) - 1
-            leftover = work_h - stack
-            if n_stretch > 0 and leftover > 0:
-                stack += min(_FIELD_STRETCH_CAP, leftover / n_stretch) * n_stretch
+        top = min(it.y for it in flow_items)
+        bottom = max(it.y + it.h for it in flow_items)
+        stack = bottom - top
         if stack < 0.55 * work_h:
             warnings.append(
                 f"Слайд {idx}: контент занимает {stack / work_h:.0%} рабочей высоты — низ "
                 "пустует. Распределить блоки по высоте или отдать мысль крупнее."
             )
+
+    # 4) Геометрия архетипов (CC-12 Ф2) — пока ADVISORY: зоны, containment по слотам,
+    #    наезд на служебный слой. Жёсткими станут после Фазы 3, когда геометрия будет
+    #    доказана против ручного ряда B; включать сейчас — утонуть в ложных
+    #    срабатываниях на голых слотах и не измерить ни одного порога.
+    for idx, s in enumerate(slides, 1):
+        for issue in layout_issues(s, index=idx, total=len(slides)):
+            warnings.append(f"Слайд {idx}: {issue}")
     return warnings
 
 

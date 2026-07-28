@@ -67,7 +67,9 @@ def _left_column(slide):
     её роль (hero→display), а не сломает перенос."""
     v = copy.deepcopy(slide)
     for b in v["blocks"]:
-        if b.get("type") in ("shot", "number"):
+        # `hairline` — отбивка во всю ширину слота: ужатая до половины, она перестаёт
+        # делить смысл и превращается в случайную чёрточку.
+        if b.get("type") in ("shot", "number", "hairline"):
             continue
         if b.get("col", 0) + b.get("span", 12) > _LEFT_COLUMN_SPAN:
             b["col"] = 0
@@ -130,17 +132,25 @@ def _split_in_two(slide):
     items = _items_of(block)
     mid = (len(items) + 1) // 2  # первая половина крупнее при нечёте
 
-    anchor = [copy.deepcopy(b) for b in blocks if b["type"] in ("eyebrow", "heading")]
+    # Якорь берём ТОЛЬКО из блоков ДО контейнера (CC-12 Ф0). Раньше брали со всего
+    # слайда — и заголовок, стоящий ПОСЛЕ контейнера, попадал и в якорь, и в хвост
+    # `blocks[idx+1:]`, то есть слова автора ДУБЛИРОВАЛИСЬ. Страж дословности этого не
+    # видит: missing/fabricated считаются вычитанием Counter'ов, лишняя копия не даёт ни
+    # того, ни другого.
+    anchor = [copy.deepcopy(b) for b in blocks[:idx] if b["type"] in ("eyebrow", "heading")]
 
     a = copy.deepcopy(slide)
     a["blocks"] = blocks[:idx + 1]  # блоки до контейнера включительно
     a = copy.deepcopy(a)
     _set_items(a["blocks"][idx], items[:mid])
 
-    # вторая половина: якорь + контейнер со второй половиной элементов + хвостовые блоки
+    # Вторая половина: якорь + контейнер со второй половиной элементов + хвостовые блоки.
+    # Slide-уровневые поля копируются ЦЕЛИКОМ (CC-12 Ф0): литерал {bg, anchor} терял
+    # `mark` уже сегодня, а с приходом `layout`/`params` половина «б» уезжала бы в другую
+    # раскладку.
     tail_block = copy.deepcopy(block)
     _set_items(tail_block, items[mid:])
-    b = {"bg": slide["bg"], "anchor": slide["anchor"],
+    b = {**{k: copy.deepcopy(v) for k, v in slide.items() if k != "blocks"},
          "blocks": anchor + [tail_block] + [copy.deepcopy(x) for x in blocks[idx + 1:]]}
     return a, b
 
