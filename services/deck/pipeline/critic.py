@@ -12,10 +12,20 @@
 пересборки по ним нет: это цикл «критик -> пересборка», он дорогой и мерить его нужно
 отдельно.
 
-Режимы подачи (`batch`):
-- `False` — по слайду за вызов: точнее, дороже, номер слайда не может перепутаться;
-- `True`  — пачкой: дешевле, но модель начинает путать, к какому слайду замечание.
-Выбор делается ЗАМЕРОМ, а не вкусом (см. tools/critic_bench.py).
+РЕЖИМ ПОДАЧИ РЕШАЕТ БОЛЬШЕ, ЧЕМ ПРОМПТ (замер CC-13 Ф1б, знание неочевидное).
+
+Поштучный режим держали ради точности нумерации — опасение не подтвердилось ни разу:
+в пачках по 6 и по 9 модель ни разу не сбилась с номерами. Зато поштучно он оказался
+и дороже (0.783 против 0.530 руб на колоду), и ВДВОЕ СЛЕПЕЕ: из шести настоящих
+`media/major` он оставил три, а обе пачки — все шесть.
+
+Причина в том, ЧТО модель может сравнить. В пачке слайды лежат рядом, и зажатый в
+боковую зону скриншот выделяется на фоне соседей. Поштучно каждый слайд судится
+изолированно, и после эталона «здесь всё нормально» модель склонна молчать — тот же
+позитивный образец, который в пачке даёт якорь, поштучно глушит находки.
+
+Отсюда рабочий режим — ПАЧКА (6). Эталон подаётся один раз на пачку, поэтому он ещё
+и окупается: цена вчетверо ниже, чем у некалиброванного поштучного прогона.
 """
 import base64
 import io
@@ -53,6 +63,37 @@ def _client():
     from openai import OpenAI
     return OpenAI(api_key=get_api_key(), base_url=get_base_url() or DEFAULT_BASE_URL,
                   timeout=REQUEST_TIMEOUT, max_retries=ATTEMPTS)
+
+
+# ЭТАЛОН (CC-13 Ф1б). Дизайн-код словами не описать: первый прогон дал 30 придирок из 37
+# в духе «слева контент, справа пусто» — критик судил по универсальному представлению о
+# хорошей презентации («заполни пространство»), а у нас воздух и асимметрия это приём.
+# Отсюда же нестабильность: на трёх слайдах с цифрой-подложкой он молчал, на четвёртом
+# придирался — поведение без якоря.
+#
+# Якорь даётся образцом, а не новым правилом: вот эталонные слайды, на них замечаний нет.
+# Пустая правая часть перестаёт быть дефектом, потому что на образце она такая же.
+_REFERENCE_REPLY = '{"issues": []}'
+
+def _reference_messages(reference_paths):
+    """Пары «эталонный слайд -> замечаний нет» перед проверяемым слайдом.
+
+    Эталон ОДНОСТОРОННИЙ и это сознательно: негативный образец нужен был бы поштучному
+    режиму, где калибровка приглушала половину настоящих находок, но мы выбрали пачку —
+    в ней приглушения нет. Улучшать прибор дальше вместо того, чтобы им пользоваться,
+    смысла нет.
+    """
+    msgs = []
+    for p in reference_paths or []:
+        uri = _data_uri(p)
+        if uri is None:
+            continue
+        msgs.append({"role": "user", "content": [
+            {"type": "text", "text": "Слайд презентации. Что не так визуально? Только JSON."},
+            {"type": "image_url", "image_url": {"url": uri}},
+        ]})
+        msgs.append({"role": "assistant", "content": _REFERENCE_REPLY})
+    return msgs
 
 
 def _prompt():
@@ -130,7 +171,8 @@ def _clean(issues, slide_no):
     return out
 
 
-def review_slide(png_path, slide_no, model=None, usage_out=None, mode="live", verbose=False):
+def review_slide(png_path, slide_no, model=None, usage_out=None, mode="live", verbose=False,
+                 reference_paths=None):
     """Один слайд -> список замечаний. Никогда не кидает: критик не должен ронять сборку."""
     if mode == "fake":
         return []
@@ -139,13 +181,12 @@ def review_slide(png_path, slide_no, model=None, usage_out=None, mode="live", ve
         return []
     client = _client()
     model = model or os.environ.get("POLZA_CRITIC_MODEL") or DEFAULT_CRITIC_MODEL
-    messages = [
-        {"role": "system", "content": _prompt()},
-        {"role": "user", "content": [
-            {"type": "text", "text": "Слайд презентации. Что не так визуально? Только JSON."},
-            {"type": "image_url", "image_url": {"url": uri}},
-        ]},
-    ]
+    messages = [{"role": "system", "content": _prompt()}]
+    messages.extend(_reference_messages(reference_paths))
+    messages.append({"role": "user", "content": [
+        {"type": "text", "text": "Слайд презентации. Что не так визуально? Только JSON."},
+        {"type": "image_url", "image_url": {"url": uri}},
+    ]})
     try:
         resp = client.chat.completions.create(model=model, messages=messages, temperature=0)
         if usage_out is not None:
@@ -158,7 +199,8 @@ def review_slide(png_path, slide_no, model=None, usage_out=None, mode="live", ve
         return []
 
 
-def review_batch(png_paths, model=None, usage_out=None, mode="live", verbose=False):
+def review_batch(png_paths, model=None, usage_out=None, mode="live", verbose=False,
+                 reference_paths=None, first_no=1):
     """Вся колода одним вызовом. Дешевле, но модель обязана сама проставить номера —
     именно здесь она их и путает, что видно в замере."""
     if mode == "fake":
@@ -166,14 +208,17 @@ def review_batch(png_paths, model=None, usage_out=None, mode="live", verbose=Fal
     client = _client()
     model = model or os.environ.get("POLZA_CRITIC_MODEL") or DEFAULT_CRITIC_MODEL
     content = [{"type": "text", "text":
-                "Слайды презентации по порядку, с 1-го. Для КАЖДОГО слайда укажи его "
-                "номер и замечания. Верни JSON вида "
-                '{"slides": [{"slide": 1, "issues": [...]}, ...]}. Только JSON.'}]
+                "Слайды презентации по порядку, начиная с номера %d. Для КАЖДОГО слайда "
+                "укажи его номер и замечания. Верни JSON вида "
+                '{"slides": [{"slide": %d, "issues": [...]}, ...]}. Только JSON.'
+                % (first_no, first_no)}]
     for p in png_paths:
         uri = _data_uri(p)
         if uri is not None:
             content.append({"type": "image_url", "image_url": {"url": uri}})
-    messages = [{"role": "system", "content": _prompt()}, {"role": "user", "content": content}]
+    messages = [{"role": "system", "content": _prompt()}]
+    messages.extend(_reference_messages(reference_paths))
+    messages.append({"role": "user", "content": content})
     try:
         resp = client.chat.completions.create(model=model, messages=messages, temperature=0)
         if usage_out is not None:
@@ -194,16 +239,61 @@ def review_batch(png_paths, model=None, usage_out=None, mode="live", verbose=Fal
 
 
 def review_deck(pptx_path, work_dir, model=None, usage_out=None, mode="live",
-                batch=False, verbose=False):
-    """Собранная колода -> список замечаний [{slide, class, severity, what}]."""
+                batch_size=1, verbose=False, reference_paths=None):
+    """Собранная колода -> список замечаний [{slide, class, severity, what}].
+
+    `batch_size` — сколько слайдов в одном запросе. 1 — по слайду (номер перепутаться не
+    может). Больше — дешевле за счёт того, что эталон и системный промпт подаются один раз
+    на пачку, но нумерацию проставляет модель. Размер выбирается ЗАМЕРОМ.
+    """
     pngs = render_slides(pptx_path, work_dir)
-    if batch:
-        return review_batch(pngs, model=model, usage_out=usage_out, mode=mode, verbose=verbose)
+    if batch_size <= 1:
+        issues = []
+        for i, p in enumerate(pngs, 1):
+            issues.extend(review_slide(p, i, model=model, usage_out=usage_out, mode=mode,
+                                       verbose=verbose, reference_paths=reference_paths))
+        return issues
     issues = []
-    for i, p in enumerate(pngs, 1):
-        issues.extend(review_slide(p, i, model=model, usage_out=usage_out, mode=mode,
-                                   verbose=verbose))
+    for start in range(0, len(pngs), batch_size):
+        chunk = pngs[start:start + batch_size]
+        issues.extend(review_batch(chunk, model=model, usage_out=usage_out, mode=mode,
+                                   verbose=verbose, reference_paths=reference_paths,
+                                   first_no=start + 1))
     return issues
+
+
+# Классы, которые ОПИСЫВАЮТ СЛЕДСТВИЕ мелкого медиа, а не самостоятельный дефект.
+# «Слева перегружено, справа мелкий скриншот и пустота» — это переформулировка
+# «скриншот мелкий», а не второе замечание.
+_DERIVED_OF_MEDIA = ("balance", "empty")
+
+
+def dedupe_issues(issues):
+    """Схлопнуть замечания, описывающие ОДИН физический дефект в разных классах.
+
+    Считать такие дубли отдельными замечаниями значит завышать шум критика: на слайдах
+    с зажатым скриншотом один дефект давал по два-три пункта, и доля «придирок» росла
+    на ровном месте. Правило узкое: убираем только производные классы и только на тех
+    слайдах, где уже назван `media` — самостоятельная пустота на слайде без картинки
+    остаётся замечанием.
+    """
+    by_slide = {}
+    for it in issues:
+        by_slide.setdefault(it["slide"], []).append(it)
+
+    out = []
+    for slide in sorted(by_slide):
+        group = by_slide[slide]
+        has_media = any(g["class"] == "media" for g in group)
+        seen = set()
+        for it in sorted(group, key=lambda x: (x["severity"] != "major", x["class"])):
+            if has_media and it["class"] in _DERIVED_OF_MEDIA:
+                continue
+            if it["class"] in seen:      # один класс — одно замечание на слайд
+                continue
+            seen.add(it["class"])
+            out.append(it)
+    return out
 
 
 def format_issues(issues):

@@ -122,3 +122,23 @@ def test_format_is_sorted_and_names_the_slide():
     ])
     assert lines[0].startswith("Слайд 2") and "media/major" in lines[0]
     assert lines[1].startswith("Слайд 5")
+
+
+def test_one_physical_defect_is_not_counted_twice():
+    """CC-13 Ф1б: «слева перегружено, справа мелкий скриншот» — это переформулировка
+    «скриншот мелкий», а не второе замечание. Считать их порознь значит завышать шум."""
+    issues = [
+        {"slide": 5, "class": "media", "severity": "major", "what": "скриншот зажат, детали нечитаемы"},
+        {"slide": 5, "class": "balance", "severity": "minor", "what": "слева перегружено, справа мелкий скрин"},
+        {"slide": 5, "class": "empty", "severity": "minor", "what": "правая часть пустует вокруг скрина"},
+        {"slide": 3, "class": "empty", "severity": "minor", "what": "правая часть слайда пустует"},
+    ]
+    out = critic.dedupe_issues(issues)
+    assert [(i["slide"], i["class"]) for i in out] == [(3, "empty"), (5, "media")]
+
+
+def test_standalone_emptiness_survives_dedupe():
+    """Узкое правило: пустота на слайде БЕЗ картинки — самостоятельный дефект, не дубль."""
+    issues = [{"slide": 8, "class": "empty", "severity": "minor", "what": "низ слайда пустует"},
+              {"slide": 8, "class": "hierarchy", "severity": "minor", "what": "все блоки одного веса"}]
+    assert len(critic.dedupe_issues(issues)) == 2
