@@ -299,7 +299,10 @@ def _render_block(c, block, rect, bg, photos_dir, missing, extra_field_gap=0.0):
         kpi_h = TYPE[kpi_r]["size"] * TYPE[kpi_r]["lh"] * LINE_BASE
         xx = x
         for item, cw in zip(items, widths):
-            _draw_text(c, item["value"], kpi_r, xx, y, cw + 8, value_color)
+            # CC-13 Ф2: главное число ряда выделяется цветом ПОЭЛЕМЕНТНО. Одна краска на
+            # весь ряд делала правило «одно число главное» невыразимым в контракте.
+            own = resolve_color(item["color"], bg) if item.get("color") else value_color
+            _draw_text(c, item["value"], kpi_r, xx, y, cw + 8, own)
             _draw_text(c, item["label"], "small", xx, y + kpi_h + _KPI_LABEL_GAP, cw,
                        label_color, count_size=False)
             xx += cw + gutter
@@ -434,8 +437,10 @@ def _render_decor(c, slide_spec, bg):
 
 
 def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
-    bg = slide_spec["bg"]
-    anchor = slide_spec["anchor"]
+    # CC-13 Ф2: форму задаёт движок, поэтому полей может не быть — это норма, а не порча
+    # спеки. Дефолты те же, что и раньше подставлял композитор по умолчанию.
+    bg = slide_spec.get("bg") or "light"
+    anchor = slide_spec.get("anchor") or "top"
     blocks = slide_spec["blocks"]
 
     slide = prs.slides.add_slide(prs.slide_layouts[6])
@@ -570,6 +575,22 @@ def deck_warnings(spec):
                 f"Слайд {idx}: контент занимает {stack / work_h:.0%} рабочей высоты — низ "
                 "пустует. Распределить блоки по высоте или отдать мысль крупнее."
             )
+
+    # 3b) РЕДАКТОРСКАЯ НОРМА (CC-13 Ф2): в ряду из нескольких чисел одно обязано быть
+    #     главным. Мягко: это не дизайн-код, а суждение о смысле — движок не знает, какая
+    #     цифра важнее для нарратива, и вправе лишь напомнить. Критик такие вещи не ловит:
+    #     на живом прогоне он называл на этих слайдах `balance` и `empty`, но не иерархию.
+    for idx, s in enumerate(slides, 1):
+        for b in s.get("blocks", []):
+            if b.get("type") != "kpi_row":
+                continue
+            items = b.get("items", [])
+            if len(items) >= 2 and not any(it.get("color") == "accent" for it in items):
+                warnings.append(
+                    f"Слайд {idx}: в ряду {len(items)} чисел и ни одно не выделено — глаз "
+                    f"читает такой ряд как таблицу. Пометьте главное `color: accent` или "
+                    f"уберите лишнее: две цифры бьют сильнее трёх."
+                )
 
     # 4) Геометрия архетипов (CC-12 Ф2) — пока ADVISORY: зоны, containment по слотам,
     #    наезд на служебный слой. Жёсткими станут после Фазы 3, когда геометрия будет

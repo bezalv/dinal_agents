@@ -60,6 +60,10 @@ export const deckLayoutParamsSchema = z.strictObject({
 export const deckColorRoleSchema = z.enum(['strong', 'body', 'muted', 'accent', 'on-accent'])
 
 // Роли типошкалы по типам блоков (см. engine/brand.py TYPE).
+// CC-13 Ф2: кегль ПОДБИРАЕТ ДВИЖОК замером — самая крупная роль, при которой блок влезает
+// и держит доминанту. Живые прогоны показали, что все отказы композитора были
+// арифметическими: «крупный заголовок в три строки» — самый частый класс. Роль осталась
+// опциональной: заданное значение уважается, но модель его не присылает.
 export const headingRoleSchema = z.enum(['hero', 'display', 'h1', 'h2', 'h3'])
 export const textRoleSchema = z.enum(['lead', 'body', 'small'])
 export const numberRoleSchema = z.enum(['hero', 'display'])
@@ -93,7 +97,7 @@ export const eyebrowBlockSchema = z.strictObject({
 
 export const headingBlockSchema = z.strictObject({
   type: z.literal('heading'),
-  role: headingRoleSchema,
+  role: headingRoleSchema.optional(),
   text: z.string(),
   // CC-10: акцент-слово — ПОДСТРОКА text, которую движок рисует Core Sans M Light Italic
   // зелёным (фирменный «курсивный» контраст). Слова автора не меняются — только начертание;
@@ -105,7 +109,7 @@ export const headingBlockSchema = z.strictObject({
 
 export const textBlockSchema = z.strictObject({
   type: z.literal('text'),
-  role: textRoleSchema,
+  role: textRoleSchema.optional(),
   content: paragraphContent,
   ...gridFields,
   ...colorField,
@@ -113,7 +117,7 @@ export const textBlockSchema = z.strictObject({
 
 export const numberBlockSchema = z.strictObject({
   type: z.literal('number'),
-  role: numberRoleSchema,
+  role: numberRoleSchema.optional(),
   text: z.string(),
   ...gridFields,
   ...colorField,
@@ -128,7 +132,7 @@ export const ruleBlockSchema = z.strictObject({
 
 export const listBlockSchema = z.strictObject({
   type: z.literal('list'),
-  role: listRoleSchema,
+  role: listRoleSchema.optional(),
   items: z.array(z.string()).min(1),
   ...gridFields,
   ...colorField,
@@ -187,6 +191,10 @@ export const imageBlockSchema = z.strictObject({
 export const kpiItemSchema = z.strictObject({
   value: z.string().min(1),
   label: z.string().min(1),
+  // CC-13 Ф2: ГЛАВНОЕ число ряда. Ряд одинаковых цифр глаз читает как таблицу и не
+  // запоминает ни одной. Какое из них важнее для нарратива, знает только тот, кто читал
+  // весь текст автора, — поэтому решение остаётся у модели, а не у движка.
+  color: deckColorRoleSchema.optional(),
 })
 
 export const kpiRowBlockSchema = z.strictObject({
@@ -246,8 +254,12 @@ export const deckBlockSchema = z.discriminatedUnion('type', [
 ])
 
 export const deckSlideSchema = z.strictObject({
-  bg: deckBackgroundSchema,
-  anchor: deckAnchorSchema,
+  // CC-13 Ф2, ГРАНИЦА: форму задаёт движок, модель — смысл. `bg` и `anchor` больше не
+  // приходят от композитора: ритм фонов это правило КОЛОДЫ (тёмный слайд — драматический
+  // ресурс, его нельзя выбрать, глядя на один слайд), привязку диктует архетип. Поля
+  // остались опциональными ради замороженных спек — движок значение уважает, но не ждёт.
+  bg: deckBackgroundSchema.optional(),
+  anchor: deckAnchorSchema.optional(),
   // CC-10: деликатный знак-паттерн (бледный фирменный знак в углу) — фон-текстура
   // слайда-раздела/титула вместо сплошной заливки. Позицию/размер/бледность решает движок.
   mark: z.boolean().optional(),

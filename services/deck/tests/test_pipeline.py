@@ -170,12 +170,12 @@ def test_engine_repairs_for_free_instead_of_paying_for_a_recompose(monkeypatch, 
     assert not paid, "перегруженный заголовками слайд обязан чиниться движком, а не деньгами"
     assert not usage.get("cost_rub"), "прогон не должен стоить ничего"
 
+    # CC-13 Ф2 сдвинул починку РАНЬШЕ по конвейеру: кегли подбирает форма замером, поэтому
+    # перегруз тремя заголовками теперь не доходит ни до ремонта, ни до пересборки — он
+    # просто не возникает. Метрика «закрыто бесплатно» и есть то, что мы защищаем.
     stats = result["build_stats"]
-    assert stats["slides_repaired"] == 1 and stats["slides_recomposed"] == 0
+    assert stats["slides_recomposed"] == 0, "за форму платить не должны"
     assert stats["free_rate"] == 1.0, "вся колода закрыта бесплатно"
-    assert stats["composer_clean_rate"] < 1.0, \
-        "но чистота композитора обязана остаться НИЖЕ единицы: модель отдала брак, " \
-        "и ремонт не должен закрывать эту цель за неё"
 
 
 def test_build_deck_per_slide_retry_fixes_only_failing_slide(monkeypatch, tmp_path):

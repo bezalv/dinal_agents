@@ -113,17 +113,17 @@
     "slide": {
       "type": "object",
       "required": [
-        "bg",
-        "anchor",
         "blocks"
       ],
       "additionalProperties": false,
       "properties": {
         "bg": {
-          "$ref": "#/$defs/background"
+          "$ref": "#/$defs/background",
+          "description": "ЛЕГАСИ (CC-13 Ф2): поле прежнего контракта. Принимается ради замороженных спек, движком НЕ читается — форму задаёт движок. Модель его не присылает."
         },
         "anchor": {
-          "$ref": "#/$defs/anchor"
+          "$ref": "#/$defs/anchor",
+          "description": "ЛЕГАСИ (CC-13 Ф2): поле прежнего контракта. Принимается ради замороженных спек, движком НЕ читается — форму задаёт движок. Модель его не присылает."
         },
         "mark": {
           "type": "boolean"
@@ -414,7 +414,6 @@
       "type": "object",
       "required": [
         "type",
-        "role",
         "text"
       ],
       "properties": {
@@ -422,7 +421,8 @@
           "const": "heading"
         },
         "role": {
-          "$ref": "#/$defs/headingRole"
+          "$ref": "#/$defs/headingRole",
+          "description": "ЛЕГАСИ (CC-13 Ф2): поле прежнего контракта. Принимается ради замороженных спек, движком НЕ читается — форму задаёт движок. Модель его не присылает."
         },
         "text": {
           "type": "string"
@@ -446,7 +446,6 @@
       "type": "object",
       "required": [
         "type",
-        "role",
         "content"
       ],
       "properties": {
@@ -454,7 +453,8 @@
           "const": "text"
         },
         "role": {
-          "$ref": "#/$defs/textRole"
+          "$ref": "#/$defs/textRole",
+          "description": "ЛЕГАСИ (CC-13 Ф2): поле прежнего контракта. Принимается ради замороженных спек, движком НЕ читается — форму задаёт движок. Модель его не присылает."
         },
         "content": {
           "$ref": "#/$defs/paragraphContent"
@@ -474,7 +474,6 @@
       "type": "object",
       "required": [
         "type",
-        "role",
         "text"
       ],
       "properties": {
@@ -482,7 +481,8 @@
           "const": "number"
         },
         "role": {
-          "$ref": "#/$defs/numberRole"
+          "$ref": "#/$defs/numberRole",
+          "description": "ЛЕГАСИ (CC-13 Ф2): поле прежнего контракта. Принимается ради замороженных спек, движком НЕ читается — форму задаёт движок. Модель его не присылает."
         },
         "text": {
           "type": "string"
@@ -526,7 +526,6 @@
       "type": "object",
       "required": [
         "type",
-        "role",
         "items"
       ],
       "properties": {
@@ -534,7 +533,8 @@
           "const": "list"
         },
         "role": {
-          "$ref": "#/$defs/listRole"
+          "$ref": "#/$defs/listRole",
+          "description": "ЛЕГАСИ (CC-13 Ф2): поле прежнего контракта. Принимается ради замороженных спек, движком НЕ читается — форму задаёт движок. Модель его не присылает."
         },
         "items": {
           "type": "array",
@@ -613,7 +613,8 @@
           }
         },
         "role": {
-          "$ref": "#/$defs/textRole"
+          "$ref": "#/$defs/textRole",
+          "description": "ЛЕГАСИ (CC-13 Ф2): поле прежнего контракта. Принимается ради замороженных спек, движком НЕ читается — форму задаёт движок. Модель его не присылает."
         },
         "color": {
           "$ref": "#/$defs/colorRole"
@@ -782,6 +783,10 @@
               "label": {
                 "type": "string",
                 "minLength": 1
+              },
+              "color": {
+                "$ref": "#/$defs/colorRole",
+                "description": "CC-13 Ф2: ГЛАВНОЕ число ряда. Ряд одинаковых цифр глаз читает как таблицу и не запоминает ни одной; выделить важнейшее может только тот, кто читал весь текст."
               }
             }
           }
@@ -866,7 +871,8 @@
         "slot": {
           "$ref": "#/$defs/slot"
         }
-      }
+      },
+      "description": "ЛЕГАСИ (CC-13 Ф2): поле прежнего контракта. Принимается ради замороженных спек, движком НЕ читается — форму задаёт движок. Модель его не присылает."
     },
     "hairlineBlock": {
       "type": "object",

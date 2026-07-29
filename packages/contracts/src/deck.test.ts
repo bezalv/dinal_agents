@@ -141,8 +141,13 @@ describe('deck contract', () => {
     expect(() => deckBlockSchema.parse({ type: 'eyebrow', text: 'x', foo: 'bar' })).toThrow()
   })
 
-  test('rejects a heading without its typographic role', () => {
-    expect(() => deckBlockSchema.parse({ type: 'heading', text: 'no role' })).toThrow()
+  test('a heading without a role is valid — the engine sizes it (CC-13 Ф2)', () => {
+    // Граница перенесена: кегль подбирает движок замером, а не модель на глаз. Все отказы
+    // композитора на живых прогонах были арифметическими, и «крупный заголовок в три
+    // строки» — самый частый из них.
+    expect(deckBlockSchema.parse({ type: 'heading', text: 'no role' })).toBeTruthy()
+    // Слайд без фона и привязки — тоже: ритм фонов это правило КОЛОДЫ, а не слайда.
+    expect(deckSpecSchema.parse({ slides: [{ blocks: [{ type: 'heading', text: 'x' }] }] })).toBeTruthy()
   })
 
   test('rejects a heading role that is out of scale', () => {

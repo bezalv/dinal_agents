@@ -16,6 +16,7 @@ from engine.brand import CompositionError
 from engine.render import render, validate_slide, validate_spec
 
 from .archetype import assign_archetypes
+from .form import apply_form
 from .compose import compose, plan_outline, recompose_slide
 from .numfmt import format_numbers_in_slides, format_numbers_in_spec
 from .repair import RepairFailed, repair_slide
@@ -41,7 +42,7 @@ def _deck_context(slides):
                 break
             if b["type"] == "eyebrow" and not head:
                 head = b.get("text", "")
-        lines.append(f"{i}. фон {s['bg']} — {head[:40]}")
+        lines.append(f"{i}. фон {s.get('bg', 'light')} — {head[:40]}")
     return "\n".join(lines)
 
 
@@ -75,6 +76,16 @@ def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyse
     # и его ширину. Цифры вне сверки дословности — страж не задет (см. numfmt / test_numfmt).
     spec = format_numbers_in_spec(spec)
     _dump(debug_dir, "base_spec.json", spec)  # сохранить ДО валидации — не потерять при падении
+
+    # ФОРМА (CC-13 Ф2): кегли, ритм фонов и сетка — решение ДВИЖКА, не модели. Шаг стоит
+    # до архетипов, потому что выбор архетипа читает роли (кегль KPI, потолок заголовка).
+    # `taken` — сколько полей формы модель прислала по старой привычке: прямая метрика
+    # того, усвоен ли новый контракт промптом.
+    spec, taken = apply_form(spec)
+    if any(taken.values()):
+        print(f"[form] модель прислала поля формы (движок их не читает): "
+              f"{ {k: v for k, v in taken.items() if v} }")
+    _dump(debug_dir, "form_taken.json", taken)
 
     # Композиционные архетипы (CC-12 Ф4) — ПОСЛЕ типографики: выбор смотрит на финальный
     # текст и его реальную ширину. Каждый кандидат проверяется движком локально, поэтому
