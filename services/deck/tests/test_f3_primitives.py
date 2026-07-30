@@ -288,7 +288,7 @@ def test_archetype_demo_spec_builds_clean(tmp_path):
     spec = json.loads((_ROOT / "specs" / "archetypes_demo.json").read_text(encoding="utf-8"))
     render_mod.validate_spec(spec)
     result = render_mod.render(spec, tmp_path / "demo.pptx",
-                               photos_dir=str(_ROOT.parent.parent / ".scratch" / "shots"))
+                               photos_dir=str(_ROOT / "tests" / "fixtures" / "photos"))
     assert result["slides"] == 6
     assert result["warnings"] == [], result["warnings"]
     # Спека обязана остаться КОМПОЗИТОРСКОЙ: ни одной координаты, только имена и сетка.
