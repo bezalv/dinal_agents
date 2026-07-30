@@ -18,8 +18,9 @@ CC-12 Ф5 шесть отказов из шести были АРИФМЕТИЧ�
 """
 import copy
 
-from engine.brand import TYPE
+from engine.brand import DOMINANCE_REQUIRED_ABOVE, MIN_DOMINANCE, TYPE
 from engine.layout import measure_block, work_rect
+from engine.render import slide_sizes
 
 # Поля формы, которые модель больше не выбирает. Счётчик по ним — метрика того, врёт ли
 # промпт: если через месяц модель всё ещё шлёт `span`, значит граница объявлена, но не
@@ -82,26 +83,139 @@ def _fits(block, role, width, height_budget):
         return False
 
 
-def _heading_role(block, width, height_budget):
-    """Самая крупная роль, при которой заголовок помещается в отведённую высоту.
+# Блоки, которые НЕСУТ содержание слайда: если они есть, заголовок — навигация, а не
+# главный объект. Заголовок над разбором крупнее самого разбора — перевёрнутая иерархия.
+# `cta` сюда НЕ входит: кнопка — не содержание, а действие. На финальном слайде
+# («Хотите, чтобы так было у вас?» + кнопка) заголовок и есть объект.
+_BODY_TYPES = ("fields", "steps", "list", "card", "kpi_row", "shot", "image")
+# Блоки-ДОКАЗАТЕЛЬСТВА: ради них слайд и существует.
+_EVIDENCE_TYPES = ("number", "kpi_row")
 
-    Размер означает важность, поэтому спускаемся только вынужденно. Замер вместо
-    назначения: на живых прогонах именно «крупный заголовок в три строки» был самым
-    частым классом отказов.
+# Стартовая роль заголовка по ФУНКЦИИ, а не по максимуму влезания.
+ROLE_STATEMENT = "display"   # слайд-заявление: одна мысль, воздух, заголовок и есть объект
+ROLE_OVER_BODY = "h2"        # заголовок над разбором: навигация, подчинён содержанию
+ROLE_UNDER_EVIDENCE = "h3"   # на слайде с числом-доказательством заголовок ещё тише
+ROLE_MARK = "hero"           # заголовок-МЕТКА: номер раздела, имя метода — крупная засечка
+
+# Метка — это не короткая фраза, а слово-знак: «01», «ТРАКТ». Длинная фраза кеглем hero
+# превращается в стену текста, поэтому приём открыт только очень коротким заголовкам.
+MARK_MAX_CHARS = 16
+
+# Заголовок обязан оставаться заголовком: рядом с лидом 26 px заголовок h2 (44) даёт
+# отношение 1.7 — движок такой слайд роняет, а ремонт «чинил» его, опуская заголовок до
+# 28 px, где проверка доминанты выключается по DOMINANCE_REQUIRED_ABOVE. Формально чисто,
+# фактически плоскость. Поэтому разрыв здесь тот же, что требует движок: заголовок вдвое
+# крупнее текста. Уступает ТЕКСТ — заголовок поднять нельзя, сверху его держит
+# доказательство (58 px KPI против 44 px заголовка — это уже 1.3).
+HEAD_OVER_TEXT = MIN_DOMINANCE
+_TEXT_ROLE_TYPES = ("text", "list")
+TEXT_QUIET_ROLE = "body"
+# Блоки, чья зона диктуется пропорцией картинки, а не типографикой.
+_MEDIA_TYPES = ("shot", "image")
+
+
+def _is_mark(block):
+    """Заголовок-метка: номер раздела или короткое имя, живущее как знак, а не как фраза."""
+    text = (block.get("text") or "").strip()
+    return bool(text) and len(text) <= MARK_MAX_CHARS and " " not in text.strip()
+
+
+def _keep_heading_above_text(blocks):
+    """Согласовать текст с заголовком, если заголовок вынужденно тих.
+
+    Правится текст, а не заголовок: заголовок уже зажат между доказательством сверху
+    (оно обязано быть вдвое крупнее) и абзацем снизу. Единственная свободная переменная —
+    кегль текста.
     """
-    for role in HEADING_SCALE:
+    heads = [b for b in blocks if b.get("type") == "heading" and b.get("role") in TYPE]
+    if not heads:
+        return
+    top = min(TYPE[b["role"]]["size"] for b in heads)
+    for b in blocks:
+        if b.get("type") not in _TEXT_ROLE_TYPES or b.get("role") not in TYPE:
+            continue
+        if TYPE[b["role"]]["size"] * HEAD_OVER_TEXT > top:
+            b["role"] = TEXT_QUIET_ROLE
+
+
+def _heading_floor(slide, index, total, photos_dir="."):
+    """Ниже какой роли нельзя опускать заголовок: см. `repair._heading_floor`.
+
+    Тот же вопрос, что решает ремонт, только раньше — на этапе формы. Понижать заголовок
+    «потому что не влезает» можно лишь пока доминанту есть кому принять; иначе слайд
+    выходит формально чистым (проверка отключается ниже DOMINANCE_REQUIRED_ABOVE) и
+    фактически плоским. Не влезает — это задача воздуха и раскладки, а не иерархии.
+
+    ИСКЛЮЧЕНИЕ — слайды с медиа. Там зону диктует пропорция скриншота, и заголовок h2
+    упирается не в высоту, а в чужую зону: на слайдах 05/12/15 sell пол приводил ровно к
+    тому же тихому заголовку, только через ремонт (чистота 94% -> 78% при том же
+    результате). Пока живёт долг медиа-зоны (plans/handoffs/DEBT_deck-media-zone-
+    readability.md), правило иерархии там невыполнимо — и притворяться иначе значит
+    гонять ремонт вхолостую. Ремонт при этом остаётся защищён своим полом: он уступает
+    его лишь последней ступенью, доказав, что иначе слайд не ложится.
+    """
+    if any(b.get("type") in _MEDIA_TYPES for b in slide.get("blocks", [])):
+        return None
+    probe = copy.deepcopy(slide)
+    for b in probe.get("blocks", []):
+        if b.get("type") == "heading":
+            b["role"] = HEADING_SCALE[-1]
+    try:
+        sizes = slide_sizes(probe, index, total, photos_dir)
+    except Exception:  # noqa: BLE001 — неизмеримый слайд права понижать не даёт
+        return None
+    floor_size = TYPE[HEADING_SCALE[-1]]["size"]
+    if any(s >= DOMINANCE_REQUIRED_ABOVE for s in sizes if s > floor_size):
+        return None
+    keep = [r for r in HEADING_SCALE if TYPE[r]["size"] >= DOMINANCE_REQUIRED_ABOVE]
+    return keep[-1] if keep else None
+
+
+def _heading_role(block, width, height_budget, slide_blocks=(), floor=None):
+    """Роль заголовка ПО ФУНКЦИИ блока на слайде, затем проверка на влезание.
+
+    Раньше бралась «самая крупная роль, при которой заголовок влезает». Это максимизация,
+    а не иерархия: влезание — ОГРАНИЧЕНИЕ, а не цель. Пока роль ставила модель, она
+    интуитивно не раздувала заголовок над доказательством; забрав поле, мы заменили её
+    суждение максимумом — и заголовок начал весить больше того, ради чего слайд сделан
+    («Техника продаж... И это видно в цифрах» набран в четыре строки, а сами цифры идут
+    обычным текстом).
+
+    Функция определяется составом слайда:
+    - есть числовое доказательство -> заголовок тише всех: главное здесь число;
+    - есть содержательные блоки (разбор, шаги, пруф) -> заголовок навигационный;
+    - ничего этого нет -> слайд-заявление, заголовок и ЕСТЬ объект, его можно крупно.
+    """
+    types = {b.get("type") for b in slide_blocks}
+    if types & set(_EVIDENCE_TYPES):
+        start = ROLE_UNDER_EVIDENCE
+    elif _is_mark(block):
+        start = ROLE_MARK
+    elif types & set(_BODY_TYPES):
+        start = ROLE_OVER_BODY
+    else:
+        start = ROLE_STATEMENT
+
+    # Влезание — ограничение: от стартовой роли спускаемся, но никогда не поднимаемся.
+    # Пол иерархии сильнее влезания: если доминанту принять некому, заголовок остаётся
+    # заголовком, а тесноту разбирают воздух, раскладка и — в крайнем случае — ремонт.
+    scale = HEADING_SCALE[HEADING_SCALE.index(start):]
+    if floor in scale:
+        scale = scale[:scale.index(floor) + 1]
+    for role in scale:
         if _fits(block, role, width, height_budget):
             return role
-    return HEADING_SCALE[-1]
+    return scale[-1]
 
 
-def assign_roles(spec):
+def assign_roles(spec, photos_dir="."):
     """Проставить роли блокам там, где их нет. Роли уже заданные — уважаем (человек или
     промпт вправе настоять), но модель их больше не присылает."""
     out = copy.deepcopy(spec)
     _x, _y, work_w, work_h = work_rect()
+    total = len(out.get("slides", []))
 
-    for slide in out.get("slides", []):
+    for index, slide in enumerate(out.get("slides", []), start=1):
         blocks = slide.get("blocks", [])
         heads = [b for b in blocks if b.get("type") in ("heading", "number")]
         texts = [b for b in blocks if b.get("type") in ("text", "list", "card")]
@@ -137,7 +251,8 @@ def assign_roles(spec):
             if b.get("role"):
                 continue
             if i == 0:
-                role = _heading_role(b, work_w, head_budget)
+                role = _heading_role(b, work_w, head_budget, blocks,
+                                     _heading_floor(slide, index, total, photos_dir))
                 if b["type"] == "number":
                     # у числа своя короткая шкала — оно всегда доминанта
                     role = "hero" if _fits(b, "hero", work_w, head_budget) else "display"
@@ -151,7 +266,36 @@ def assign_roles(spec):
                     role = "display"
             b["role"] = role
 
+        _keep_evidence_dominant(blocks)
+        _keep_heading_above_text(blocks)
+
     return out
+
+
+def _keep_evidence_dominant(blocks):
+    """Число-доказательство не может быть визуально слабее заголовка (CC-13 Ф2б).
+
+    Заголовок не главный по умолчанию: главное то, что несёт доказательство. Ровно этот
+    принцип человек применил на сверке 6-на-6, выделив сумму среди четырёх цифр, — здесь
+    он же на уровень выше: не «какое из чисел главное», а «число важнее заголовка».
+    """
+    numbers = [b for b in blocks if b.get("type") == "number" and b.get("role")]
+    heads = [b for b in blocks if b.get("type") == "heading" and b.get("role")]
+    if not numbers or not heads:
+        return
+    sizes = [TYPE[b["role"]]["size"] for b in numbers if b["role"] in TYPE]
+    if not sizes:
+        return
+    top_number = max(sizes)
+    for h in heads:
+        if h["role"] not in TYPE:
+            continue
+        # заголовок обязан быть заметно мельче числа, иначе доказательство не читается
+        while TYPE[h["role"]]["size"] * 1.5 > top_number:
+            i = HEADING_SCALE.index(h["role"])
+            if i >= len(HEADING_SCALE) - 1:
+                break
+            h["role"] = HEADING_SCALE[i + 1]
 
 
 def _text_length(block):
@@ -270,14 +414,14 @@ def _is_closing(slide):
 
 # --------------------------------------------------------------- вход модуля
 
-def apply_form(spec):
+def apply_form(spec, photos_dir="."):
     """Полный проход формы: снять поля модели -> кегли -> фоны.
 
     Возвращает (спека, счётчик снятых полей). Порядок важен: роли считаются замером уже
     после того, как чужие значения убраны, иначе движок «уважал» бы их и мерил вхолостую.
     """
     spec, counter = strip_form_fields(spec)
-    spec = assign_roles(spec)
+    spec = assign_roles(spec, photos_dir)
     spec = assign_gaps(spec)      # забрали интервалы — обязаны их и назначить
     spec = assign_backgrounds(spec)
     return spec, counter

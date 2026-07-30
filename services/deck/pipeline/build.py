@@ -81,7 +81,7 @@ def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyse
     # до архетипов, потому что выбор архетипа читает роли (кегль KPI, потолок заголовка).
     # `taken` — сколько полей формы модель прислала по старой привычке: прямая метрика
     # того, усвоен ли новый контракт промптом.
-    spec, taken = apply_form(spec)
+    spec, taken = apply_form(spec, photos_dir or ".")
     if any(taken.values()):
         print(f"[form] модель прислала поля формы (движок их не читает): "
               f"{ {k: v for k, v in taken.items() if v} }")

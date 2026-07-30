@@ -14,7 +14,7 @@ sys.path.insert(0, str(_ROOT / "pipeline"))
 
 from engine.render import validate_slide  # noqa: E402
 from engine.brand import CompositionError  # noqa: E402
-from pipeline.repair import repair_slide, RepairFailed  # noqa: E402
+from pipeline.repair import repair_slide, RepairFailed, _heading_floor  # noqa: E402
 from pipeline.verbatim import collect_author_text, verbatim_diff  # noqa: E402
 
 _LONG = ("Источник правды — прямое свидетельство, а не пересказ. Факты берём из самих "
@@ -115,3 +115,34 @@ def test_repair_returns_valid_slides_only():
     for slide in (_OVERLOADED_LIST, _HEAVY_HEADING):
         for k, s in enumerate(repair_slide(slide, 3, 6, ".")):
             assert _fits(s, 3 + k, 8)
+
+
+def test_repair_does_not_flatten_a_slide_to_pass_the_check():
+    """Ремонт не имеет права ронять заголовок ниже порога иерархии ради «чистоты».
+
+    Ниже DOMINANCE_REQUIRED_ABOVE проверка доминанты отключается как для слайда-читалки.
+    Ремонт этим пользовался: заголовок h2 -> h3, слайд формально проходит, а глазами на
+    нём три абзаца одного веса (слайд 13 sell, CC-13 Ф2в).
+    """
+    slide = {
+        "bg": "light", "anchor": "top", "blocks": [
+            {"type": "eyebrow", "text": "03 · ТОНУС", "gap": 16},
+            {"type": "heading", "role": "h2", "gap": 40,
+             "text": "Техника продаж двигает доверие клиента. И это видно в цифрах."},
+            {"type": "fields", "gap": 32, "items": [
+                {"label": "Было", "text": "−9 доверия за реплику, когда менеджер говорит без техники"},
+                {"label": "Стало", "text": "+6,3 доверия, когда работает по методу: присоединение"},
+            ]},
+            {"type": "text", "role": "body", "content": "Честно: пока это пилот на 35 сессиях."},
+        ],
+    }
+    assert _heading_floor(slide, 3, 6, ".") == "h2", "принять доминанту тут некому"
+    for out in repair_slide(slide, 3, 6, "."):
+        for b in out["blocks"]:
+            if b.get("type") == "heading":
+                assert b["role"] in ("hero", "display", "h1", "h2"), b["role"]
+
+
+def test_repair_may_lower_the_heading_when_something_else_holds_dominance():
+    """Есть кому держать вес — понижать можно: номера шагов рисуются крупно."""
+    assert _heading_floor(_HEAVY_HEADING, 3, 6, ".") is None

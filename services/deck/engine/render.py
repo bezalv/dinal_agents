@@ -436,7 +436,7 @@ def _render_decor(c, slide_spec, bg):
                   weight=contrast_weight(tone, bg_color))
 
 
-def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
+def _render_slide(prs, slide_spec, index, total, photos_dir, missing, check=True):
     # CC-13 Ф2: форму задаёт движок, поэтому полей может не быть — это норма, а не порча
     # спеки. Дефолты те же, что и раньше подставлял композитор по умолчанию.
     bg = slide_spec.get("bg") or "light"
@@ -478,7 +478,9 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing):
     slide_number(slide, index, total, dark=_is_dark(bg))
 
     # 4) движок проверяет себя — нарушение дизайн-кода роняет сборку с внятной ошибкой
-    c.check()
+    if check:
+        c.check()
+    return c
 
 
 # --------------------------------------------------------------------- вход
@@ -512,6 +514,22 @@ def validate_slide(slide_spec, index, total, photos_dir=None):
     set_photos_dir(photos_dir or ".")
     _render_slide(prs, slide_spec, index, total, photos_dir or ".", missing)
     return missing
+
+
+def slide_sizes(slide_spec, index, total, photos_dir=None):
+    """Кегли, ФАКТИЧЕСКИ попавшие на слайд, — тем же путём, каким считает проверка.
+
+    Нужно тем, кто принимает решения про иерархию (ремонт): «есть ли на слайде кто-то,
+    кроме заголовка, кто удержит доминанту». Список типов блоков для этого не годится —
+    крупные номера рисует `steps`, крупную цифру `number`, и знание о том, какой кегль
+    во что превращается, живёт здесь. Спрашивать движок честнее, чем повторять его.
+    """
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = px(SLIDE_W), px(SLIDE_H)
+    set_photos_dir(photos_dir or ".")
+    # Проверки здесь не нужны: слайд заведомо может быть кривым — его как раз чинят.
+    canvas = _render_slide(prs, slide_spec, index, total, photos_dir or ".", [], check=False)
+    return list(canvas.sizes)
 
 
 # Дек-уровневые МЯГКИЕ проверки методологии (CC-07): предупреждают, НЕ роняют сборку.

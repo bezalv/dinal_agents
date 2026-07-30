@@ -19,9 +19,9 @@ LLM-recompose (умный, но вероятностный) иногда не д
 """
 import copy
 
-from engine.brand import CompositionError
+from engine.brand import DOMINANCE_REQUIRED_ABOVE, TYPE, CompositionError
 from engine.layout import ARCHETYPE_FALLBACK, ARCHETYPE_SLOTS
-from engine.render import validate_slide
+from engine.render import slide_sizes, validate_slide
 
 
 # Порядок ролей заголовка от крупного к мелкому — для понижения.
@@ -47,13 +47,49 @@ def _fits(slide, index, total, photos_dir):
         return False
 
 
-def _lower(block, steps):
-    """Понизить роль заголовка/числа на `steps` ступеней (мутирует блок)."""
+def _lower(block, steps, floor=None):
+    """Понизить роль заголовка/числа на `steps` ступеней (мутирует блок).
+
+    `floor` — роль, ниже которой заголовок опускать нельзя (см. `_heading_floor`).
+    """
     if block.get("type") == "heading" and block.get("role") in _HROLE_ORDER:
-        i = min(len(_HROLE_ORDER) - 1, _HROLE_ORDER.index(block["role"]) + steps)
-        block["role"] = _HROLE_ORDER[i]
+        cur = _HROLE_ORDER.index(block["role"])
+        limit = len(_HROLE_ORDER) - 1
+        if floor in _HROLE_ORDER:
+            limit = min(limit, _HROLE_ORDER.index(floor))
+        # пол только ограничивает понижение, поднимать роль ремонт не вправе
+        block["role"] = _HROLE_ORDER[max(cur, min(limit, cur + steps))]
     if block.get("type") == "number" and block.get("role") == "hero" and steps >= 2:
         block["role"] = "display"
+
+
+def _heading_floor(slide, index, total, photos_dir):
+    """Ниже какой роли нельзя ронять заголовок слайда (CC-13 Ф2в).
+
+    Проверка доминанты отключается, когда самый крупный кегль слайда ниже
+    DOMINANCE_REQUIRED_ABOVE: «слайд-читалка» иерархию не обязана иметь. Ремонт этим
+    пользовался — ронял заголовок под порог и получал ФОРМАЛЬНО чистый слайд, на котором
+    все три абзаца одного веса (слайд 13 sell: h2 44px -> h3 28px, доминанта не перешла
+    никому, слайд стал плоским). Это обход проверки, а не починка.
+
+    Ронять можно только когда доминанту есть кому принять. Кто её примет — знает движок:
+    крупные номера рисует `steps`, крупную цифру `number`, KPI-ряд свою шкалу. Поэтому
+    спрашиваем фактические кегли слайда с заголовком, опущенным до дна: если и без него
+    остаётся кто-то выше порога — понижать безопасно.
+    """
+    probe = copy.deepcopy(slide)
+    for b in probe.get("blocks", []):
+        if b.get("type") == "heading" and b.get("role") in _HROLE_ORDER:
+            b["role"] = _HROLE_ORDER[-1]
+    try:
+        sizes = slide_sizes(probe, index, total, photos_dir)
+    except Exception:  # noqa: BLE001 — неизмеримый слайд права понижать не даёт
+        sizes = []
+    floor_size = TYPE[_HROLE_ORDER[-1]]["size"]
+    if any(s >= DOMINANCE_REQUIRED_ABOVE for s in sizes if s > floor_size):
+        return None
+    keep = [r for r in _HROLE_ORDER if TYPE.get(r, {}).get("size", 0) >= DOMINANCE_REQUIRED_ABOVE]
+    return keep[-1] if keep else None
 
 
 def _has_right_shot(slide):
@@ -132,7 +168,7 @@ def _lower_subordinates(slide):
         yield v
 
 
-def _compaction_variants(slide):
+def _compaction_variants(slide, index, total, photos_dir):
     """От слабой к сильной компактизации: as-is, затем понижение ролей + ужатие gaps.
     Для слайдов с right-рамкой каждая ступень идёт и в варианте «левая колонка»."""
     bases = [slide]
@@ -153,16 +189,23 @@ def _compaction_variants(slide):
         ((steps, gapcap) for steps in (0, 1, 2, 3) for gapcap in (40, 28, 20, 12)),
         key=lambda sg: sg[0] * 2 + (40, 28, 20, 12).index(sg[1]),
     )
-    for steps, gapcap in ladder:
-        if steps == 0 and gapcap == 40:
-            continue  # это и есть исходный слайд, он уже отдан выше
-        for base in bases:
-            v = copy.deepcopy(base)
-            for b in v["blocks"]:
-                _lower(b, steps)
-                if "gap" in b:
-                    b["gap"] = min(b["gap"], gapcap)
-            yield v
+    # Пол иерархии — ещё одна ручка, и она СИЛЬНЕЕ прочих: сперва вся лестница с полом,
+    # и лишь если не прошло ничего — та же лестница без пола. Порядок задаёт цену ущерба:
+    # тихий заголовок хуже плотного слайда, но лучше слайда, разорванного надвое. Слайд 05
+    # sell — как раз этот случай: заголовок h2 не уживается с рамкой-пруфом (это медиа-зона,
+    # свой долг), и разбивка ради иерархии была бы лечением не той болезни.
+    floor = _heading_floor(slide, index, total, photos_dir)
+    for active_floor in ([floor, None] if floor else [None]):
+        for steps, gapcap in ladder:
+            if steps == 0 and gapcap == 40:
+                continue  # это и есть исходный слайд, он уже отдан выше
+            for base in bases:
+                v = copy.deepcopy(base)
+                for b in v["blocks"]:
+                    _lower(b, steps, active_floor)
+                    if "gap" in b:
+                        b["gap"] = min(b["gap"], gapcap)
+                yield v
 
 
 def _items_of(block):
@@ -232,7 +275,7 @@ def repair_slide(slide, index, total, photos_dir):
     проверяется движком; возвращаем первый проходящий. Не проходит ничего — RepairFailed.
     """
     # 1) компактизация — один слайд
-    for variant in _compaction_variants(slide):
+    for variant in _compaction_variants(slide, index, total, photos_dir):
         if _fits(variant, index, total, photos_dir):
             return [variant]
 
@@ -240,9 +283,9 @@ def repair_slide(slide, index, total, photos_dir):
     pair = _split_in_two(slide)
     if pair:
         a, b = pair
-        for a2 in _compaction_variants(a):
+        for a2 in _compaction_variants(a, index, total + 1, photos_dir):
             if _fits(a2, index, total + 1, photos_dir):
-                for b2 in _compaction_variants(b):
+                for b2 in _compaction_variants(b, index + 1, total + 1, photos_dir):
                     if _fits(b2, index + 1, total + 1, photos_dir):
                         return [a2, b2]
 
