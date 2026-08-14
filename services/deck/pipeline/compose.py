@@ -77,9 +77,19 @@ def build_plan_system(outline_schema):
     )
 
 
+# Композиция целой колоды — самый долгий вызов в пайплайне: на вход идёт весь документ,
+# на выходе JSON на два десятка слайдов. На методичке (7 тыс. знаков, 18 слайдов) прогон
+# рвался с APITimeoutError на дефолте SDK: соединение живёт минуты, и любой разрыв по
+# дороге убивал всю сборку. Явный потолок и повтор — чтобы разрыв стоил повтора, а не
+# всей работы.
+REQUEST_TIMEOUT = 300.0
+ATTEMPTS = 2
+
+
 def _client():
     base = get_base_url() or DEFAULT_BASE_URL
-    return OpenAI(base_url=base, api_key=get_api_key())
+    return OpenAI(base_url=base, api_key=get_api_key(),
+                  timeout=REQUEST_TIMEOUT, max_retries=ATTEMPTS)
 
 
 def _pick_model(model):

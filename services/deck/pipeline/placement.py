@@ -59,6 +59,10 @@ def _slide_text(slide):
             parts.extend(x for it in b.get("items", []) for x in (it.get("label", ""), it.get("text", "")))
         elif t == "kpi_row":
             parts.extend(x for it in b.get("items", []) for x in (it.get("value", ""), it.get("label", "")))
+        elif t == "callout":
+            # Число и подпись — авторские, они и есть тема слайда для сопоставления
+            # со скриншотом. Сам источник картинки, как и у shot, доказательством не служит.
+            parts.extend([b.get("value", ""), b.get("caption", "")])
         elif t == "cta":
             parts.append(b.get("text", ""))
     return " ".join(parts)

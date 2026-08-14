@@ -164,7 +164,8 @@
             "shot",
             "kpi_row",
             "hairline",
-            "cta"
+            "cta",
+            "callout"
           ]
         }
       },
@@ -377,6 +378,21 @@
           },
           "then": {
             "$ref": "#/$defs/ctaBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "callout"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/calloutBlock"
           }
         }
       ]
@@ -745,6 +761,13 @@
         "height": {
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "role": {
+          "enum": [
+            "evidence",
+            "showcase"
+          ],
+          "description": "роль скриншота: улика при цифре (по умолчанию) или витрина продукта"
         }
       },
       "unevaluatedProperties": false
@@ -911,6 +934,45 @@
           "$ref": "#/$defs/gridFields"
         }
       ],
+      "unevaluatedProperties": false
+    },
+    "calloutBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "type",
+        "source"
+      ],
+      "properties": {
+        "type": {
+          "const": "callout"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "focus": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "Область интереса в долях скриншота: x, y, w, h."
+        },
+        "value": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        }
+      },
       "unevaluatedProperties": false
     }
   }

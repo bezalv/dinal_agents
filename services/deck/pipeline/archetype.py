@@ -205,7 +205,10 @@ def _params_for(archetype, shape):
     params = {}
     if archetype == "backdrop-number" and shape.nav_number:
         params["glyph"] = shape.nav_number
-        params["mark"] = "corner"
+        # Знак здесь НЕ навязываем. Цветной угловой знак — акцентная масса, и на слайде,
+        # где декор уже держит цифра-подложка, он становится вторым центром внимания:
+        # тихий раздел превращается в шум. Режим знака остаётся тем, что у слайда есть
+        # (у разделов это бледный крупный `bleed`), — ровно как было до архетипов.
     if archetype == "panel":
         params["fill"] = "chalk"
     if archetype == "hero" and shape.is_first:

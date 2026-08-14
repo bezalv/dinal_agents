@@ -214,6 +214,23 @@ def test_pipeline_applies_archetypes_after_number_typography():
     она меняется после типографики чисел)."""
     import inspect
     from pipeline import build
-    src = inspect.getsource(build.compose_spec)
-    assert src.index("format_numbers_in_spec") < src.index("assign_archetypes")
-    assert src.index("assign_archetypes") < src.index("validate_spec")
+    src = inspect.getsource(build.prepare_spec)
+    assert src.index("format_numbers_in_spec") < src.index("apply_form")
+    assert src.index("apply_form") < src.index("assign_archetypes")
+    assert inspect.getsource(build.compose_spec).index("prepare_spec") \
+        < inspect.getsource(build.compose_spec).index("validate_spec")
+
+
+def test_render_path_prepares_the_spec_too():
+    """Подтверждённая раскладка идёт в рендер ТЕМ ЖЕ путём подготовки.
+
+    После CC-13 Ф2 модель не присылает `role` — его назначает движок. Путь `/render`
+    подготовку пропускал, и живая колода из 18 слайдов падала с `KeyError: 'role'` уже
+    после оплаченного планирования. Проверяем сам факт вызова: без него спека неполна.
+    """
+    import inspect
+    from pathlib import Path
+    src = Path(inspect.getfile(__import__('pipeline.build', fromlist=['build']))).parent.parent
+    app_src = (src / "app.py").read_text(encoding="utf-8")
+    render_part = app_src[app_src.index("async def render_confirmed"):]
+    assert "prepare_spec(" in render_part, "рендер обязан готовить спеку перед сборкой"

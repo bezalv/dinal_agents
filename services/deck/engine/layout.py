@@ -32,6 +32,9 @@ CARD_PAD = 24
 
 # shot (CC-06) — рамка-пруф под приложенный скриншот.
 SHOT_PAD = 16
+# Скругление подложки скриншота: чужой интерфейс лежит НА карточке, а не вклеен встык
+# (замечание владельца по CC-20). Величина живёт здесь, потому что её берёт и CSS-токен.
+SHOT_RADIUS = 10
 SHOT_DEFAULT_H = 320
 SHOT_CAPTION_GAP = 8
 # Right-зона: рамка НЕ во всю рабочую высоту (стена 35% чернил валит воздух на любом
@@ -39,6 +42,13 @@ SHOT_CAPTION_GAP = 8
 SHOT_RIGHT_DEFAULT_H = 360
 # Ниже этого рамка перестаёт читаться как пруф и превращается в полоску.
 SHOT_MIN_H = 150
+# УЛИКА (CC-22). Скриншот на слайде доказывает, что цифры настоящие, — читать его не нужно
+# и не предполагается: важное уже вынесено в типографику слайда. Поэтому у рамки не «как
+# можно больше высоты», а умеренная ДОЛЯ ШИРИНЫ холста. Значение снято с эталона Claude
+# Design (44% ширины страницы); мы держим 42% — у нас поля уже.
+#
+# Старый рендер эту величину не использует: он живёт на SHOT_DEFAULT_H и уйдёт вместе с ним.
+SHOT_EVIDENCE_W = round(SLIDE_W * 0.42)
 
 # KPI-ряд (CC-10): колонка = ширина СВОЕЙ цифры одной строкой (мин. KPI_MIN_COL).
 KPI_LABEL_GAP = 10
@@ -259,6 +269,9 @@ def cta_width(block, w):
 def measure_block(block, w):
     """Высота блока при ЗАДАННОЙ ширине (px). Ширину даёт зона — блок её не выдумывает."""
     t = block["type"]
+    if t == "callout":                      # CC-18: скриншот с выноской на число
+        from .callout import callout_height
+        return callout_height(block, w, _PHOTOS_DIR[0])
 
     if t == "eyebrow":
         return measure(block["text"], "eyebrow", w)
@@ -636,6 +649,36 @@ def _longest_words(block):
     return sorted(words, key=len, reverse=True)[:3]
 
 
+def broken_words(slide, tolerance=6.0, items=None):
+    """Слова, которые шире своей колонки, — движок набора разорвёт их посередине.
+
+    Наш перенос работает по словам и молча считает, что слово влезет; настоящий движок
+    набора рвёт его пополам («сформулирова / ть»). Дефект видно только глазами, поэтому
+    он и дожил до Ф4 — на узких зонах вылезает сразу.
+
+    Вынесено из `layout_issues` отдельной функцией (CC-14б): остальные претензии там —
+    осознанно advisory (реестр архетипов ещё не откалиброван, `steps` в узком слоте
+    законно вылезает), а эта — настоящий дефект набора, и тем, кто ВЫБИРАЕТ раскладку
+    из многих вариантов, она нужна как отбраковка. Разница в цене ошибки: сборке
+    приходится мириться с тем, что есть, перебору — незачем.
+    """
+    out = []
+    for item in (resolve_layout(slide) if items is None else items):
+        if item.kind != "flow":
+            continue
+        role = _text_role(item.block)
+        if role is None:
+            continue
+        for word in _longest_words(item.block):
+            if text_line_width(word, role) > item.w + tolerance:
+                out.append(
+                    f"слово «{word}» шире своей колонки ({item.w:.0f} px) — движок набора "
+                    f"разорвёт его посередине"
+                )
+                break
+    return out
+
+
 def layout_issues(slide, tolerance=6.0, index=None, total=None):
     """Геометрические претензии к слайду (CC-12 Ф2) — СПИСОК СТРОК, без исключений.
 
@@ -680,23 +723,8 @@ def layout_issues(slide, tolerance=6.0, index=None, total=None):
                 f"{z.x:.0f},{z.y:.0f},{z.w:.0f}x{z.h:.0f})"
             )
 
-    # 2b) Самое длинное СЛОВО обязано помещаться в свою колонку. Наш перенос работает
-    #     по словам и молча считает, что слово влезет; настоящий движок набора в этом
-    #     случае рвёт слово посередине («сформулирова / ть»). Дефект видно только глазами,
-    #     поэтому он и дожил до Ф4 — на узких зонах он вылезает сразу.
-    for item in items:
-        if item.kind != "flow":
-            continue
-        role = _text_role(item.block)
-        if role is None:
-            continue
-        for word in _longest_words(item.block):
-            if text_line_width(word, role) > item.w + tolerance:
-                issues.append(
-                    f"слово «{word}» шире своей колонки ({item.w:.0f} px) — движок набора "
-                    f"разорвёт его посередине"
-                )
-                break
+    # 2b) Самое длинное СЛОВО обязано помещаться в свою колонку.
+    issues.extend(broken_words(slide, tolerance, items))
 
     # 3) Контент не наезжает на служебный слой (лого/номер слайда). Это ровно тот
     #    дефект «лого на кнопке», который в HTML-спайке не поймал никто: chrome не в
@@ -718,7 +746,28 @@ def layout_issues(slide, tolerance=6.0, index=None, total=None):
 # иначе рисование знало бы про него, а проверки воздуха и границ — нет, и «бесплатный»
 # декор мог бы залить слайд, не тронув ни одного порога.
 
-DecorItem = namedtuple("DecorItem", "kind x y w h payload")
+DecorItem = namedtuple("DecorItem", "kind x y w h payload size")
+DecorItem.__new__.__defaults__ = (None,)  # `size` нужен только глифу
+
+# Кегль цифры-подложки задаётся зоной, но зона имеет ДВА измерения. Раньше брали только
+# высоту — и «01» кеглем 546 набирался шириной 638 px в боксе шириной 634. Четырёх
+# пикселей хватило, чтобы рендерер срезал вторую цифру ЦЕЛИКОМ: на слайде оставался
+# одинокий «0», который читается не как номер раздела, а как случайный овал.
+GLYPH_WIDTH_SAFETY = 4.0
+
+
+def glyph_size(text, zone_w, zone_h, safety=GLYPH_WIDTH_SAFETY):
+    """Кегль подложки: по высоте зоны, но не шире самой зоны.
+
+    Подложка уходит за край холста намеренно — обрезает её ХОЛСТ, и это приём. Обрезка
+    БОКСОМ приёмом не является: она срезает символ целиком и делает цифру неузнаваемой.
+    """
+    if not text or zone_h <= 0:
+        return zone_h
+    width_at_zone = text_line_width(text, "hero") * (zone_h / TYPE["hero"]["size"])
+    if width_at_zone <= zone_w - safety:
+        return zone_h
+    return zone_h * (zone_w - safety) / width_at_zone
 
 
 def mark_mode(slide):
@@ -764,7 +813,8 @@ def decor_items(slide):
         # Кегль подложки = высота зоны: глиф ЗАДАН зоной, а не выдуман композитором —
         # в контракте у него только сам текст («03»), размера там нет и быть не может.
         items.append(DecorItem("glyph", glyph_zone.x, glyph_zone.y, glyph_zone.w,
-                               glyph_zone.h, glyph_text))
+                               glyph_zone.h, glyph_text,
+                               glyph_size(glyph_text, glyph_zone.w, glyph_zone.h)))
 
     mode = mark_mode(slide)
     if mode != "none":

@@ -14,7 +14,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
 from engine import layout, render as render_mod  # noqa: E402
-from engine.brand import CHROME_RECTS, MARGIN, SLIDE_H, SLIDE_W  # noqa: E402
+from engine.brand import CHROME_RECTS, LEGACY_LOGO_H, LOGO_AR, MARGIN, SLIDE_H, SLIDE_W  # noqa: E402
 
 
 def _slide(*blocks, bg="light", anchor="top"):
@@ -98,6 +98,9 @@ def test_steps_geometry_is_relative_to_the_block_box():
 
 
 def test_chrome_rects_are_declared_not_hardcoded():
+    # Величины знака больше не вписаны в тест руками: он сверяется с ЕДИНСТВЕННЫМ
+    # описанием знака в движке. Иначе тест «не хардкодь» сам был хардкодом.
     logo = CHROME_RECTS["logo"]
-    assert logo[0] == MARGIN and logo[1] == SLIDE_H - MARGIN - 30
+    assert logo[0] == MARGIN and logo[1] == SLIDE_H - MARGIN - LEGACY_LOGO_H
+    assert logo[3] == LEGACY_LOGO_H and abs(logo[2] / logo[3] - LOGO_AR) < 1e-6
     assert CHROME_RECTS["slide_number"][0] > SLIDE_W / 2

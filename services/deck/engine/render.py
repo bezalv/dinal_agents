@@ -21,7 +21,7 @@ from pptx.enum.text import PP_ALIGN
 
 from .brand import (
     ACCENT_FACE, CHALK, CHALK_LINE, CHARCOAL, COLUMNS, CompositionError, GREEN_DARK,
-    LINE_BASE, MARGIN, PATTERN, PATTERN_ON_DARK, SALAT, SLIDE_H, SLIDE_W,
+    LEGACY_LOGO_H, LINE_BASE, MARGIN, PATTERN, PATTERN_ON_DARK, SALAT, SLIDE_H, SLIDE_W,
     TEXT_BODY_ON_DARK, TEXT_BODY_ON_LIGHT, TEXT_MUTED_ON_DARK, TEXT_MUTED_ON_LIGHT,
     TYPE, WHITE, Canvas, accent_segments, background, col, contrast_weight, glyph_text,
     image_contain, measure, measure_rich, px, rect, shadow, slide_number, text_block,
@@ -257,6 +257,12 @@ def _render_block(c, block, rect, bg, photos_dir, missing, extra_field_gap=0.0):
         _draw_shot(c, block, x, y, w, h, bg, photos_dir, missing)
         return
 
+    if t == "callout":                      # CC-18: скриншот с выноской на число
+        from .callout import draw_callout
+        draw_callout(c, block, x, y, w, measure_block(block, w), bg, photos_dir,
+                     missing, _is_dark(bg))
+        return
+
     if t == "hairline":
         # Волосяная отбивка: делит смысл, не кричит. Всегда линия фона, никогда не акцент.
         line = TEXT_MUTED_ON_DARK if _is_dark(bg) else CHALK_LINE
@@ -424,7 +430,8 @@ def _render_decor(c, slide_spec, bg):
                   weight=contrast_weight(fill, bg_color))
         elif item.kind == "glyph":
             color = PATTERN_ON_DARK if _is_dark(bg) else PATTERN
-            glyph_text(c.slide, item.payload, item.h, item.x, item.y, item.w, item.h, color)
+            glyph_text(c.slide, item.payload, item.size or item.h, item.x, item.y,
+                       item.w, item.h, color)
             c.ink(item.x, item.y, item.w, item.h, bleed=True, layer='backdrop',
                   weight=contrast_weight(color, bg_color))
         elif item.kind == "mark":
@@ -474,7 +481,7 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing, check=True
     # 3) логотип на первом и последнем слайде (как в прототипе), затем номер слайда
     if index == 1 or index == total:
         variant = "white" if _is_dark(bg) else "color"
-        c.logo(MARGIN, SLIDE_H - MARGIN - 30, height=30, variant=variant)
+        c.logo(MARGIN, SLIDE_H - MARGIN - LEGACY_LOGO_H, height=LEGACY_LOGO_H, variant=variant)
     slide_number(slide, index, total, dark=_is_dark(bg))
 
     # 4) движок проверяет себя — нарушение дизайн-кода роняет сборку с внятной ошибкой
@@ -487,6 +494,18 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing, check=True
 
 def _load_schema():
     return json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def role_enums():
+    """Допустимые роли по типам блоков — ИЗ СХЕМЫ, а не списком в коде.
+
+    Кто порождает варианты (перебор кандидатов), обязан знать границы контракта: у списка
+    шкала уже, чем у абзаца, и вариант `list` со ступенью `small` геометрически ложится,
+    но роняет сборку колоды на валидации схемы.
+    """
+    defs = _load_schema().get("$defs", {})
+    return {name: tuple(defs[name]["enum"]) for name in defs
+            if name.endswith("Role") and "enum" in defs[name]}
 
 
 def validate_spec(spec):
@@ -516,6 +535,22 @@ def validate_slide(slide_spec, index, total, photos_dir=None):
     return missing
 
 
+def slide_canvas(slide_spec, index, total, photos_dir=None):
+    """Отрисовать слайд «вхолостую» и вернуть холст с накопленными измерениями.
+
+    Нужно тем, кто принимает решения про иерархию и раскладку (ремонт, перебор
+    кандидатов): кегли, инк-боксы и число акцентов — ровно те, по которым потом судят
+    проверки. Считать это заново на стороне вызывающего значит завести вторую модель
+    мира; она обязательно разойдётся с первой.
+
+    Проверки не запускаются: слайд заведомо может быть кривым — его как раз оценивают.
+    """
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = px(SLIDE_W), px(SLIDE_H)
+    set_photos_dir(photos_dir or ".")
+    return _render_slide(prs, slide_spec, index, total, photos_dir or ".", [], check=False)
+
+
 def slide_sizes(slide_spec, index, total, photos_dir=None):
     """Кегли, ФАКТИЧЕСКИ попавшие на слайд, — тем же путём, каким считает проверка.
 
@@ -524,12 +559,7 @@ def slide_sizes(slide_spec, index, total, photos_dir=None):
     крупные номера рисует `steps`, крупную цифру `number`, и знание о том, какой кегль
     во что превращается, живёт здесь. Спрашивать движок честнее, чем повторять его.
     """
-    prs = Presentation()
-    prs.slide_width, prs.slide_height = px(SLIDE_W), px(SLIDE_H)
-    set_photos_dir(photos_dir or ".")
-    # Проверки здесь не нужны: слайд заведомо может быть кривым — его как раз чинят.
-    canvas = _render_slide(prs, slide_spec, index, total, photos_dir or ".", [], check=False)
-    return list(canvas.sizes)
+    return list(slide_canvas(slide_spec, index, total, photos_dir).sizes)
 
 
 # Дек-уровневые МЯГКИЕ проверки методологии (CC-07): предупреждают, НЕ роняют сборку.

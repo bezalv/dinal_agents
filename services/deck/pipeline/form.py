@@ -27,6 +27,9 @@ from engine.render import slide_sizes
 # усвоена.
 TAKEN_FIELDS = ("col", "span", "gap", "role", "bg", "anchor")
 
+# Блоки, у которых `role` означает НЕ ступень типошкалы (CC-23 Ф3).
+_NON_TYPE_ROLE_BLOCKS = ("shot",)
+
 # Шкала заголовков от крупной к мелкой.
 HEADING_SCALE = ("hero", "display", "h1", "h2", "h3")
 # Доминанта обязана быть вдвое крупнее следующего кегля (правило дизайн-кода MIN_DOMINANCE),
@@ -67,6 +70,11 @@ def strip_form_fields(spec):
                 del slide[f]
         for block in slide.get("blocks", []):
             for f in ("col", "span", "gap", "role"):
+                # У `shot` поле `role` — это не ступень типошкалы, а РОЛЬ СКРИНШОТА
+                # (улика или витрина): смысловое решение композитора, форма его не
+                # назначает и снимать не вправе. Одинаковое имя, разные вещи.
+                if f == "role" and block.get("type") in _NON_TYPE_ROLE_BLOCKS:
+                    continue
                 if f in block:
                     counter[f] += 1
                     del block[f]

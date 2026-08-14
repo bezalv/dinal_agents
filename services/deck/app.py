@@ -63,7 +63,7 @@ sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE / "pipeline"))
 from pipeline.extract import extract_text  # noqa: E402
 from pipeline.clean import clean  # noqa: E402
-from pipeline.build import build_deck, compose_spec, finish_deck  # noqa: E402
+from pipeline.build import build_deck, compose_spec, finish_deck, prepare_spec  # noqa: E402
 from pipeline.placement import build_placements  # noqa: E402
 from pipeline.vision import classify_image  # noqa: E402
 from engine.render import validate_spec  # noqa: E402
@@ -278,7 +278,10 @@ async def render_confirmed(req: Request):
             usage: dict = {}
             artifact_id = uuid.uuid4().hex
             out_pptx = ARTIFACT_DIR / f"{artifact_id}.pptx"
-            result = finish_deck(spec, mode, out_pptx, str(work), usage)
+            # Подтверждённая сотрудником спека приходит СЫРОЙ: роли и архетипы в неё
+            # не проставлены (форму задаёт движок, CC-13 Ф2). Готовим её тем же шагом,
+            # что и сквозная сборка, иначе рендер падает на отсутствующем `role`.
+            result = finish_deck(prepare_spec(spec, str(work)), mode, out_pptx, str(work), usage)
             yield json.dumps({
                 "done": True,
                 "artifact_id": artifact_id,

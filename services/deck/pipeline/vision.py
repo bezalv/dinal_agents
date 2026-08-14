@@ -53,8 +53,14 @@ _SYSTEM = """Ты классифицируешь скриншот/фото дл�
 Без markdown-ограждений и пояснений — только JSON."""
 
 
+# Разбор скриншота — картинка в запросе, ответ идёт дольше текстового (см. критик).
+REQUEST_TIMEOUT = 120.0
+ATTEMPTS = 2
+
+
 def _client():
-    return OpenAI(base_url=get_base_url() or DEFAULT_BASE_URL, api_key=get_api_key())
+    return OpenAI(base_url=get_base_url() or DEFAULT_BASE_URL, api_key=get_api_key(),
+                  timeout=REQUEST_TIMEOUT, max_retries=ATTEMPTS)
 
 
 def _pick_model(model):

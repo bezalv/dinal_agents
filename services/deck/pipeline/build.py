@@ -72,10 +72,26 @@ def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyse
     # Фаза B — вёрстка по плану (или однофазно при outline=None).
     spec = compose(cleaned, photos=photo_names, mode=mode, usage_out=usage, outline=outline,
                    shot_analyses=shot_analyses)
+    _dump(debug_dir, "base_spec.json", spec)  # сохранить ДО валидации — не потерять при падении
+    spec = prepare_spec(spec, photos_dir, debug_dir)
+    validate_spec(spec)  # схема всей колоды — один раз
+    return spec
+
+
+def prepare_spec(spec, photos_dir=None, debug_dir=None):
+    """Сырая спека композитора -> спека, готовая к рендеру: числа, форма, архетипы.
+
+    ОБЯЗАТЕЛЬНЫЙ шаг для ЛЮБОГО пути к рендеру, а не только для сквозной сборки. После
+    CC-13 Ф2 модель не присылает `role` — кегли назначает движок, — поэтому спека без
+    этого шага физически неполна. Путь `/render` (подтверждённая сотрудником раскладка)
+    его пропускал и падал с `KeyError: 'role'` на живой колоде из восемнадцати слайдов:
+    сборка доходила до конца планирования, тратила деньги и обрывалась у самой цели.
+
+    Шаги идемпотентны — повторный вызов на уже подготовленной спеке ничего не меняет.
+    """
     # Типографика чисел (CC-07) ДО валидации/рендера: движковые чеки видят финальный текст
     # и его ширину. Цифры вне сверки дословности — страж не задет (см. numfmt / test_numfmt).
     spec = format_numbers_in_spec(spec)
-    _dump(debug_dir, "base_spec.json", spec)  # сохранить ДО валидации — не потерять при падении
 
     # ФОРМА (CC-13 Ф2): кегли, ритм фонов и сетка — решение ДВИЖКА, не модели. Шаг стоит
     # до архетипов, потому что выбор архетипа читает роли (кегль KPI, потолок заголовка).
@@ -93,8 +109,6 @@ def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyse
     spec, choices = assign_archetypes(spec, photos_dir=photos_dir or ".")
     _dump(debug_dir, "archetypes.json", [c.as_row() for c in choices])
     _dump(debug_dir, "spec_with_archetypes.json", spec)
-
-    validate_spec(spec)  # схема всей колоды — один раз
     return spec
 
 

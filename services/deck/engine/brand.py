@@ -82,12 +82,33 @@ DOMINANCE_REQUIRED_ABOVE = 40
 # Коллизия картинка↔текст (CC-06): пересечение боксов меньше этого (px по каждой оси) —
 # шум замера (measure — оценка Pillow), не наезд. Реальный наезд — десятки px.
 COLLISION_TOLERANCE = 6
+# Знак (CC-21 Ф1). Высота и пропорция — ОДНО описание для обоих путей рендера: и для
+# отрисовки, и для служебного слоя, и для CSS-токена. Раньше высота 30 была вписана в двух
+# местах руками, а ширина в служебном слое считалась как 3.4×высоту — втрое шире реального
+# знака (837×741 = 1.13:1), из-за чего проверка воздуха «видела» логотип, которого нет.
+#
+# Высота 90: размер из колоды CC-20, принятой владельцем. Знак высотой 30 читался как
+# сноска, а не как подпись бренда.
+LOGO_H = 90.0
+LOGO_AR = 837 / 741           # пропорции знака святы (брендбук)
+LOGO_W = LOGO_H * LOGO_AR
+# Защитное поле: вокруг знака не должно быть ничего ближе половины его высоты (брендбук).
+LOGO_CLEAR = LOGO_H / 2
+
+# ВРЕМЕННОЕ значение для СТАРОГО рендера, уходит вместе с ним (CC-21 Ф6).
+# Знак в 90 px требует, чтобы раскладка резервировала под него место. HTML-шаблоны это
+# делают; зоны старых архетипов — нет: `backdrop-number` тянет контент до y=580, а знак
+# начинается с 558, и первый/последний слайд получает законный наезд. Правка зон старого
+# пути ради двух месяцев его жизни не окупается, поэтому здесь честная временная величина,
+# а не второе описание бренда.
+LEGACY_LOGO_H = 30.0
+
 # Служебный слой слайда (CC-12 Ф1): логотип и номер слайда. Рисует движок, композитор
 # про них не знает и объявить не может. Вынесены из захардкоженных координат рендера,
 # чтобы Фаза 2 могла проверять «контент не наехал на chrome» — ровно дефект «лого на
 # кнопке», который в HTML-спайке никто не поймал.
 CHROME_RECTS = {
-    'logo': (MARGIN, SLIDE_H - MARGIN - 30, 102.0, 30.0),
+    'logo': (MARGIN, SLIDE_H - MARGIN - LEGACY_LOGO_H, LEGACY_LOGO_H * LOGO_AR, LEGACY_LOGO_H),
     'slide_number': (SLIDE_W - MARGIN - 100, SLIDE_H - MARGIN - 6, 100.0, 24.0),
 }
 
@@ -183,6 +204,42 @@ TYPE = {
 }
 FONT = 'Core Sans M'
 WEIGHT_BOLD = {'bold', 'extrabold'}
+
+# Точные имена семейств по весам. В OTF каждое начертание Core Sans M — ОТДЕЛЬНОЕ
+# семейство, а не вариант одного: «CoreSansM35Light», «CoreSansM55Medium» и т.д. Имя
+# `Core Sans M` с флагом bold покрывает только два состояния из наших четырёх весов,
+# поэтому рендерер (LibreOffice в QA, а при неполном наборе шрифтов и PowerPoint)
+# схлопывает light/regular/medium в Regular, а extrabold в Bold. Замер шириной этого
+# почти не видит (метрики близки, расхождение <=1%), а НАЧЕРТАНИЕ видит: Light Italic —
+# ядро фирменного акцента — в превью до сих пор рисовался обычным курсивом Regular.
+_FONT_FACES = {
+    'light': 'CoreSansM35Light',
+    'regular': 'CoreSansM45Regular',
+    'medium': 'CoreSansM55Medium',
+    'bold': 'CoreSansM65Bold',
+    'extrabold': 'CoreSansM75ExtraBold',
+}
+_ITALIC_FACES = {'light': 'CoreSansM35Light-Italic'}
+
+# Продуктовый .pptx уезжает к клиенту, где установлен может быть любой набор: там имя
+# `Core Sans M` — самое живучее. Точные имена включаются только для QA-рендера, где нам
+# нужно увидеть НАСТОЯЩИЕ начертания, а не то, чем их подменили.
+_EXACT_FACES = False
+
+
+def set_exact_faces(flag):
+    """Включить точные имена семейств (QA-рендер). Возвращает прежнее значение."""
+    global _EXACT_FACES
+    was, _EXACT_FACES = _EXACT_FACES, bool(flag)
+    return was
+
+
+def face_name(weight, italic=False):
+    if not _EXACT_FACES:
+        return FONT
+    if italic and weight in _ITALIC_FACES:
+        return _ITALIC_FACES[weight]
+    return _FONT_FACES.get(weight, FONT)
 # Акцент-слово заголовка (CC-10): тот же кегль, Light Italic, зелёным. Это НАЧЕРТАНИЕ
 # внутри heading-блока, не отдельная роль типошкалы — собирается rich-run'ом в рендере.
 ACCENT_FACE = dict(weight='light', italic=True)
@@ -190,7 +247,7 @@ ACCENT_FACE = dict(weight='light', italic=True)
 
 def _set_run_style(run, style, color):
     f = run.font
-    f.name = FONT
+    f.name = face_name(style['weight'], style.get('italic'))
     f.size = pt(style['size'])
     f.bold = style['weight'] in WEIGHT_BOLD
     f.italic = bool(style.get('italic'))
@@ -626,7 +683,7 @@ def glyph_text(slide, text, size_px, x, y, w, h, color, weight='extrabold'):
     run = p.add_run()
     run.text = text
     f = run.font
-    f.name = FONT
+    f.name = face_name(weight)
     f.size = pt(size_px)
     f.bold = weight in WEIGHT_BOLD
     f.color.rgb = color
@@ -766,9 +823,11 @@ class Canvas:
         image_cover(self.slide, path, x, y, w, h, focus=focus)
         self.ink(x, y, w, h, bleed=bleed, kind='image')
 
-    def logo(self, x, y, height=30, variant='color'):
+    def logo(self, x, y, height=LEGACY_LOGO_H, variant='color'):
         logo(self.slide, x, y, height=height, variant=variant)
-        self.ink(x, y, height * 3.4, height)
+        # Инк — по РЕАЛЬНОЙ ширине знака. Прежний множитель 3.4 описывал горизонтальный
+        # логотип, которого в ассетах нет: проверка воздуха считала занятыми 200 px пустоты.
+        self.ink(x, y, height * LOGO_AR, height)
 
     # ------------------------------------------------------------ проверки
 
