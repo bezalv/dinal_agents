@@ -104,3 +104,20 @@ def test_chrome_rects_are_declared_not_hardcoded():
     assert logo[0] == MARGIN and logo[1] == SLIDE_H - MARGIN - LEGACY_LOGO_H
     assert logo[3] == LEGACY_LOGO_H and abs(logo[2] / logo[3] - LOGO_AR) < 1e-6
     assert CHROME_RECTS["slide_number"][0] > SLIDE_W / 2
+
+
+def test_section_number_is_told_apart_from_a_sum():
+    """«01 Дашборды CRM» — раздел, «12 992 031 ₽» — сумма. Признак один на весь конвейер.
+
+    Живой прогон CC-23в: композитор записал номер вместе с названием, раздел перестал
+    узнаваться — пропали и цифра-подложка, и меловой фон отбивки. А наивная починка
+    «первый токен — цифра» записала в разделы слайды с крупными суммами.
+    """
+    from engine.layout import nav_number_of
+    assert nav_number_of("01") == "01"
+    assert nav_number_of("02 Отказы") == "02"
+    assert nav_number_of("04 Робот-звонильщик") == "04"
+    assert nav_number_of("12 992 031 ₽") is None
+    assert nav_number_of("1 132 269 ₽") is None
+    assert nav_number_of("Дашборды CRM") is None
+    assert nav_number_of("2026 год") is None

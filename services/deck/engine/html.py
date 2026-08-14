@@ -129,7 +129,7 @@ def _block_markup(block, photos_dir, missing, zone_w=None):
 
     if kind == 'steps':
         items = ''.join(
-            f'<div class="step"><div class="step__n">{esc(item["num"])}</div>'
+            f'<div class="step"><div class="step__n" data-block="step-num">{esc(item["num"])}</div>'
             f'<div class="step__t t-body">{esc(item["text"])}</div></div>'
             for item in block['items'])
         return f'<div class="{_classes(block)}">{items}</div>'
@@ -342,12 +342,18 @@ def _spread_flags(slides):
     return flags
 
 
-def deck_html(spec, photos_dir='.', embed_fonts=True, missing=None):
-    """Вся колода одной страницей: один браузер, один проход, одна съёмка геометрии."""
+def deck_html(spec, photos_dir='.', embed_fonts=True, missing=None, as_position=None):
+    """Вся колода одной страницей: один браузер, один проход, одна съёмка геометрии.
+
+    `as_position=(index, total)` — нарисовать ВСЕ слайды страницы так, будто каждый стоит
+    на этом месте колоды. Нужно перебору: кандидаты одного слайда живут на общей странице,
+    и без этого они проверялись без знака, а на колоду ехали со знаком — вариант проходил
+    отбраковку и приезжал с нарушением защитного поля (CC-23в, финал живого прогона).
+    """
     missing = missing if missing is not None else []
     slides = spec['slides']
     continued = _spread_flags(slides)
-    body = ''.join(slide_html(s, i, len(slides), photos_dir, missing,
+    body = ''.join(slide_html(s, *(as_position or (i, len(slides))), photos_dir, missing,
                               continued=continued[i - 1])
                    for i, s in enumerate(slides, 1))
     css = stylesheet(embed_fonts=embed_fonts) + chr(10) + LAYOUT_CSS

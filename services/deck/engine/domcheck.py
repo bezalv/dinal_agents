@@ -46,6 +46,11 @@ _HEAD_BLOCKS = ('heading', 'number', 'kpi_row')
 _NUMBER_BLOCKS = ('number', 'kpi_row')
 _BODY_BLOCKS = ('text', 'list', 'card', 'steps', 'fields')
 
+# Номер шага — навигация того же рода, что и кикер: он крупный by design и не участвует
+# ни в роли точки входа, ни в роли тела. Иначе слайд-обзор с шагами получает «заголовок
+# не главнее текста» при сравнении заголовка с номером «1» (поймано живым прогоном).
+_NAV_BLOCKS = ('step-num',)
+
 
 def _rect(node, prefer_ink=True):
     """Прямоугольник узла.
@@ -92,7 +97,7 @@ class Snapshot:
         # Кегль вместе с типом блока: иерархия — это отношение ЗАГОЛОВКА к ТЕЛУ,
         # а не двух самых крупных надписей подряд.
         self.by_block = [(max(r['size'] for r in n['runs']) / 0.75, n.get('block'))
-                         for n in self.texts]
+                         for n in self.texts if n.get('block') not in _NAV_BLOCKS]
         self.boxes = [Box(*_rect(n), False, n['kind'], 'content', 1.0, None, _rect(n, False))
                       for n in self.content if n['kind'] in ('text', 'image')]
 

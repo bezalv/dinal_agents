@@ -19,7 +19,7 @@ CC-12 Ф5 шесть отказов из шести были АРИФМЕТИЧ�
 import copy
 
 from engine.brand import DOMINANCE_REQUIRED_ABOVE, MIN_DOMINANCE, TYPE
-from engine.layout import measure_block, work_rect
+from engine.layout import nav_number_of, measure_block, work_rect
 from engine.render import slide_sizes
 
 # Поля формы, которые модель больше не выбирает. Счётчик по ним — метрика того, врёт ли
@@ -409,7 +409,12 @@ def _is_section(slide):
         return False
     for b in blocks:
         text = (b.get("text") or "").strip()
-        if b.get("type") in ("number", "heading") and text.isdigit() and len(text) <= 3:
+        if b.get("type") not in ("number", "heading") or not text:
+            continue
+        # Номер отдельным блоком («01») или склеенный с названием («01 Дашборды CRM») —
+        # это один и тот же слайд-отбивка. Признак не должен зависеть от того, как
+        # композитор решил записать заголовок.
+        if nav_number_of(text) is not None:
             return True
     return False
 

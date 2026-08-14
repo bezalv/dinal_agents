@@ -28,6 +28,7 @@ from engine.brand import (
     MARGIN, SLIDE_W, TYPE, CompositionError, text_line_width,
 )
 from engine.layout import (
+    nav_number_of,
     ARCHETYPE_FALLBACK, ARCHETYPE_SLOTS, SPLIT_RATIOS, image_aspect, kpi_role,
     layout_issues, resolve_layout, resolve_zones,
 )
@@ -111,6 +112,12 @@ class Shape:
                 return text
         for b in self.headings:
             text = (b.get("text") or "").strip()
+            # Номер может быть склеен с названием раздела — «01 Дашборды CRM». Живой
+            # прогон CC-23в показал именно такую запись: раздел переставал узнаваться,
+            # и вместе с ним пропадали и цифра-подложка, и меловой фон отбивки.
+            lead = nav_number_of(text, NAV_NUMBER_LEN)
+            if lead is not None and b.get("role") in ("hero", "display"):
+                return lead
             if (text.isdigit() and len(text) <= NAV_NUMBER_LEN
                     and b.get("role") in ("hero", "display")):
                 return text

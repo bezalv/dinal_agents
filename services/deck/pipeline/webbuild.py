@@ -34,8 +34,8 @@ STRETCH_MIN_LEFTOVER = 24.0
 SOFT_PENALTY = 0.05
 
 
-def _page(slides, photos_dir):
-    return deck_html({'slides': slides}, photos_dir=photos_dir)
+def _page(slides, photos_dir, as_position=None):
+    return deck_html({'slides': slides}, photos_dir=photos_dir, as_position=as_position)
 
 
 def _keep_motif(base, variant, index, total):
@@ -98,7 +98,9 @@ def choose_slide(cap, slide, index, total, photos_dir):
         return slide, None, None
     variants = [_keep_motif(slide, v, index, total) for v in variants]
 
-    cap.open(_page(variants, photos_dir), base_dir=photos_dir)
+    # Кандидаты рисуются в позиции РЕАЛЬНОГО слайда: служебный слой (знак на первом и
+    # последнем) обязан быть тем же, иначе отбраковка проверяет не то, что поедет в колоду.
+    cap.open(_page(variants, photos_dir, as_position=(index, total)), base_dir=photos_dir)
     geometries = cap.deck_geometry()
 
     form_choice = _form_signature(slide)
@@ -281,6 +283,33 @@ def fit_rhythm(cap, slides, photos_dir):
     return tuned
 
 
+def _tuned_rhythm(cap, slides, photos_dir, total):
+    """Подогнать вертикальный ритм — но НЕ ценой уже проверенной раскладки.
+
+    Подгонка улучшает заполнение слайда, а не получает право его ломать: если после неё
+    у слайда появилось нарушение, которого не было, этому слайду возвращаются прежние
+    интервалы. Ровно этим финал живого прогона CC-23в выехал на защитное поле знака —
+    вариант проходил отбраковку, а на колоду приезжал растянутым.
+    """
+    import copy as _copy
+
+    before = _snapshot_issues(cap, slides, photos_dir, total)
+    tuned = fit_rhythm(cap, slides, photos_dir)
+    after = _snapshot_issues(cap, tuned, photos_dir, total)
+
+    fixed = []
+    for i, (old, new) in enumerate(zip(slides, tuned)):
+        broke = len(after[i]) > len(before[i])
+        fixed.append(_copy.deepcopy(old) if broke else new)
+    return fixed
+
+
+def _snapshot_issues(cap, slides, photos_dir, total):
+    cap.open(_page(slides, photos_dir), base_dir=photos_dir)
+    return [hard_issues(Snapshot(geometry, i, total))
+            for i, geometry in enumerate(cap.deck_geometry(), 1)]
+
+
 def render_deck(spec, out_pptx, photos_dir='.', choose=True, exact_faces=False,
                 screenshots_dir=None, prepare=True):
     """Спека -> .pptx через браузер. Возвращает отчёт для гейтов и для человека.
@@ -311,7 +340,7 @@ def render_deck(spec, out_pptx, photos_dir='.', choose=True, exact_faces=False,
 
         fit_kpi_steps(cap, slides, photos_dir)
         fit_number_steps(cap, slides, photos_dir)
-        slides = fit_rhythm(cap, slides, photos_dir)
+        slides = _tuned_rhythm(cap, slides, photos_dir, total)
 
         cap.open(_page(slides, photos_dir), base_dir=photos_dir)
         geometries = cap.deck_geometry()
