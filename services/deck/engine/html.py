@@ -230,10 +230,14 @@ _ANCHOR = {'top': 'flex-start', 'center': 'center', 'bottom': 'flex-end'}
 
 def _zone_html(slide, slot, blocks, zone, photos_dir, missing):
     spread = ' zone--spread' if slot in (slide.get('_spread') or ()) else ''
+    notched = {tuple(m) for m in (slide.get('_notch') or ())}
     inner = ''
     for i, block in enumerate(blocks):
         style = _box_style(block, zone.w, i == len(blocks) - 1)
         piece = _block_html(block, photos_dir, missing, zone.w)
+        if (slot, i) in notched:
+            # Блок обходит знак: выемка вместо полосы-резерва.
+            piece = piece.replace('class="', 'class="notch ', 1)
         if style:
             # Стиль вешается на сам блок: обёртка добавила бы в снятую геометрию
             # пустой прямоугольник, который потом ищи в проверках.
@@ -486,7 +490,12 @@ LAYOUT_CSS = '''
   height: var(--logo-h); width: auto; }
 .chrome-page { position: absolute; right: var(--margin);
   bottom: calc((var(--margin) - var(--type-small-size) * var(--type-small-lh)) / 2); }
-.slide--with-logo .zone { padding-bottom: var(--logo-reserve); }
+/* Знак занимает ЛЕВЫЙ нижний угол — 102 px из 1136. Полоса-резерв во всю ширину зоны
+   отнимала у слайда 135 px по всей строке: титул и финал переставали складываться вовсе
+   (ни одного выжившего кандидата на 30 и 90 вариантов). Резерв стал ВЫЕМКОЙ: блок,
+   который реально заходит в угол знака, отступает вправо и обтекает его, остальная
+   ширина возвращается содержанию. Какие блоки отступают — решает замер (fit_logo_notch). */
+.slide--with-logo .zone > .notch { margin-left: var(--logo-notch); }
 '''
 
 

@@ -123,6 +123,8 @@ def tokens():
         # полем заходит в рабочую область, и место под него резервирует РАСКЛАДКА,
         # а не удача. Без этого титул и финал стабильно ловят «текст прилип к знаку».
         '--logo-reserve': _px(brand.LOGO_H + brand.LOGO_CLEAR),
+        # Насколько блок отступает вправо, чтобы обойти знак: его ширина плюс защитное поле.
+        '--logo-notch': _px(brand.LOGO_W + brand.LOGO_CLEAR),
         '--mark-w': _px(layout.MARK_WIDTH),
         '--mark-corner-w': _px(layout.MARK_CORNER_WIDTH),
         '--mark-corner-inset': _px(layout.MARK_CORNER_INSET),

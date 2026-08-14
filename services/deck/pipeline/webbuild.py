@@ -33,6 +33,12 @@ STRETCH_MIN_LEFTOVER = 24.0
 # между сопоставимыми вариантами, а не перебивать иерархию — ровно на этом обжёгся CC-21в.
 SOFT_PENALTY = 0.05
 
+# Разнообразие — свойство КОЛОДЫ, а не слайда. Перебор оценивает слайды поодиночке, и на
+# похожем материале argmax раз за разом даёт ту же раскладку: колода читается однолико.
+# Память о предыдущих слайдах стоит дёшево (жадный выбор с историей) и лечит ровно это.
+MAX_ARCHETYPE_RUN = 3      # столько одинаковых раскладок подряд — предел (правило CC-12)
+REPEAT_PENALTY = 0.08      # штраф кандидату, повторяющему архетип двух предыдущих слайдов
+
 
 def _page(slides, photos_dir, as_position=None):
     return deck_html({'slides': slides}, photos_dir=photos_dir, as_position=as_position)
@@ -78,7 +84,20 @@ def _form_signature(slide):
     return tuple((b.get('type'), b.get('role')) for b in slide.get('blocks', []))
 
 
-def choose_slide(cap, slide, index, total, photos_dir):
+def _run_length(history):
+    """Сколько последних слайдов подряд имеют один и тот же архетип."""
+    if not history:
+        return 0, None
+    last = history[-1]
+    run = 0
+    for name in reversed(history):
+        if name != last:
+            break
+        run += 1
+    return run, last
+
+
+def choose_slide(cap, slide, index, total, photos_dir, history=None):
     """Лучший вариант слайда по измерению в браузере.
 
     Возвращает (вариант, оценка, разбивка). Если не выжил ни один — исходный слайд и None:
@@ -104,14 +123,24 @@ def choose_slide(cap, slide, index, total, photos_dir):
     geometries = cap.deck_geometry()
 
     form_choice = _form_signature(slide)
+    run, last_archetype = _run_length(history or [])
     best = None
     for variant, geometry in zip(variants, geometries):
         snapshot = Snapshot(geometry, index, total)
         if hard_issues(snapshot):
             continue                     # не влез, наехал, вылез — вариант выбрасывается
+        archetype = variant.get('layout')
+        # Жёсткий предел серии: четвёртая одинаковая раскладка подряд — уже не ритм,
+        # а монотонность. Правило движка из CC-12, восстановленное в новом пути.
+        if run >= MAX_ARCHETYPE_RUN and archetype == last_archetype:
+            continue
         total_score, parts = score_measured(variant, snapshot)
         # Совет — не приговор, но и не пустой звук: за него снимается доля балла.
         total_score -= SOFT_PENALTY * len(soft_issues(snapshot))
+        # Мягкий штраф за повтор: он склоняет выбор между сопоставимыми вариантами и
+        # НЕ может продавить негодный — жёсткие фильтры отработали выше.
+        if (history or [])[-2:].count(archetype) == 2:
+            total_score -= REPEAT_PENALTY
         like_form = _form_signature(variant) == form_choice
         key = (round(total_score, 4), like_form)
         if best is None or key > best[3]:
@@ -123,6 +152,53 @@ def choose_slide(cap, slide, index, total, photos_dir):
 # (крупная цифра — это его смысловое решение), но ДВИЖОК вправе опустить её ниже, если
 # иначе сумма не влезает: число, не помещающееся в колонку, — брак вёрстки, а не акцент.
 NUMBER_STEPS = ('hero', 'display', 'h1', 'h2')
+
+
+def fit_logo_notch(cap, slides, photos_dir, total):
+    """Отодвинуть вправо блоки, которые реально заходят в угол знака.
+
+    Знак стоит в левом нижнем углу и занимает 102 px из 1136. Полоса-резерв во всю ширину
+    зоны отнимала у титула и финала 135 px по всей строке — и слайд переставал складываться
+    вовсе. Выемка отнимает место только там, где знак действительно есть; остальная ширина
+    остаётся содержанию.
+
+    Какие блоки задеть — решает ЗАМЕР, а не догадка: пересечение с прямоугольником знака,
+    расширенным на защитное поле.
+    """
+    from engine.brand import LOGO_CLEAR
+
+    cap.open(_page(slides, photos_dir), base_dir=photos_dir)
+    hits = cap.evaluate('''(clear) => {
+      const out = []
+      document.querySelectorAll('.slide--with-logo').forEach((slide) => {
+        const sr = slide.getBoundingClientRect()
+        const logo = slide.querySelector('.chrome-logo')
+        if (!logo) return
+        const lr = logo.getBoundingClientRect()
+        const guard = { left: lr.left - clear, top: lr.top - clear,
+                        right: lr.right + clear, bottom: lr.bottom + clear }
+        slide.querySelectorAll('.zone').forEach((zone) => {
+          const slot = [...zone.classList].find((c) => c.startsWith('zone--')).slice(6)
+          ;[...zone.children].forEach((el, i) => {
+            const r = el.getBoundingClientRect()
+            const overlaps = r.right > guard.left && r.left < guard.right
+              && r.bottom > guard.top && r.top < guard.bottom
+            if (overlaps) out.push([[...document.querySelectorAll('.slide')]
+              .indexOf(slide), slot, i])
+          })
+        })
+      })
+      return out
+    }''', LOGO_CLEAR)
+
+    changed = False
+    for slide_i, slot, block_i in hits:
+        slide = slides[slide_i]
+        marks = slide.setdefault('_notch', [])
+        if [slot, block_i] not in marks:
+            marks.append([slot, block_i])
+            changed = True
+    return changed
 
 
 def fit_number_steps(cap, slides, photos_dir):
@@ -329,15 +405,18 @@ def render_deck(spec, out_pptx, photos_dir='.', choose=True, exact_faces=False,
 
     with Capture() as cap:
         if choose:
-            picked = []
+            picked, history = [], []
             for i, slide in enumerate(slides, 1):
-                variant, value, parts = choose_slide(cap, slide, i, total, photos_dir)
+                variant, value, parts = choose_slide(cap, slide, i, total, photos_dir,
+                                                     history=history)
                 picked.append(variant)
+                history.append(variant.get('layout'))
                 if value is not None:
                     report['chosen'] += 1
                     report['scores'][i] = round(value, 3)
             slides = picked
 
+        fit_logo_notch(cap, slides, photos_dir, total)
         fit_kpi_steps(cap, slides, photos_dir)
         fit_number_steps(cap, slides, photos_dir)
         slides = _tuned_rhythm(cap, slides, photos_dir, total)

@@ -17,6 +17,7 @@ CC-12 Ф5 шесть отказов из шести были АРИФМЕТИЧ�
                          посчитать их: счётчик прямо показывает, усвоен ли новый контракт.
 """
 import copy
+import re
 
 from engine.brand import DOMINANCE_REQUIRED_ABOVE, MIN_DOMINANCE, TYPE
 from engine.layout import nav_number_of, measure_block, work_rect
@@ -399,7 +400,68 @@ def assign_backgrounds(spec):
             has_cta = any(b.get("type") == "cta" for b in last.get("blocks", []))
             if has_cta or _is_closing(last):
                 last["bg"] = BG_DRAMA
+
+    # Второй тёмный — КУЛЬМИНАЦИЯ. Правило «тёмный ровно один» писалось под колоду в
+    # восемнадцать слайдов; на двадцати пяти оно даёт пробеги по пять белых подряд, и
+    # колода читается однолико. Драма масштабируется с длиной, но остаётся редкой.
+    if total >= LONG_DECK and not any(s.get("_bg_locked") for s in slides):
+        peak = _climax_index(slides)
+        if peak is not None:
+            slides[peak]["bg"] = BG_DRAMA
+
+    _break_white_runs(slides)
     return out
+
+
+# Колода, начиная с которой одного тёмного акцента мало.
+LONG_DECK = 19
+# Сколько белых подряд ещё читается как воздух, а не как однообразие.
+MAX_WHITE_RUN = 4
+
+
+def _climax_index(slides):
+    """Слайд-кульминация: самое сильное ДОКАЗАТЕЛЬСТВО колоды.
+
+    Не номер и не «середина»: кульминация — там, где стоит крупная цифра результата.
+    Выбираем слайд с самым большим числом среди тех, где число само является доминантой
+    (блок `number`), и только во второй половине колоды — до этого доказывать ещё нечего.
+    Финал исключён: он уже тёмный.
+    """
+    best, best_value = None, 0.0
+    for i, slide in enumerate(slides[:-1]):
+        if i < len(slides) // 2:
+            continue
+        for block in slide.get("blocks", []):
+            if block.get("type") != "number":
+                continue
+            digits = re.sub(r"[^\d]", "", block.get("text") or "")
+            value = float(digits) if digits else 0.0
+            if value > best_value:
+                best, best_value = i, value
+    return best
+
+
+def _break_white_runs(slides):
+    """Разбавить длинные пробеги белого меловым — на ГРАНИЦАХ смысловых серий.
+
+    Механическое «каждый пятый меловой» дало бы полосатость. Границу серии видно по
+    кикеру: смена раздела — законное место для смены поверхности.
+    """
+    run = 0
+    previous_kicker = None
+    for slide in slides:
+        kicker = next((b.get("text") for b in slide.get("blocks", [])
+                       if b.get("type") == "eyebrow"), None)
+        starts_series = bool(kicker) and kicker != previous_kicker
+        previous_kicker = kicker or previous_kicker
+
+        if slide.get("bg") != BG_BASE:
+            run = 0
+            continue
+        run += 1
+        if run > MAX_WHITE_RUN and starts_series:
+            slide["bg"] = BG_SECOND
+            run = 0
 
 
 def _is_section(slide):

@@ -51,6 +51,9 @@ _BODY_BLOCKS = ('text', 'list', 'card', 'steps', 'fields')
 # не главнее текста» при сравнении заголовка с номером «1» (поймано живым прогоном).
 _NAV_BLOCKS = ('step-num',)
 
+# Блоки, которые делают слайд ЧИТАЛКОЙ: параллельная структура вместо одной мысли.
+_READER_BLOCKS = ('steps', 'card', 'fields')
+
 
 def _rect(node, prefer_ink=True):
     """Прямоугольник узла.
@@ -191,6 +194,13 @@ def hard_issues(snapshot):
     #     на колоде без единой доминанты.
     head = max((size for size, kind in snapshot.by_block if kind in _HEAD_BLOCKS), default=None)
     body = max((size for size, kind in snapshot.by_block if kind in _BODY_BLOCKS), default=None)
+    # Слайд-читалка (шаги, карточки, поля) — это параллельная структура, а не заявление:
+    # там держит форма, а не крупная точка входа. Требовать двукратный разрыв на таком
+    # слайде — значит ронять законную композицию; ровно это правило движок принял в CC-04
+    # порогом DOMINANCE_REQUIRED_ABOVE, и в новом пути оно обязано жить так же.
+    reader = any(kind in _READER_BLOCKS for _size, kind in snapshot.by_block)
+    if head is not None and head < DOMINANCE_REQUIRED_ABOVE and reader:
+        head = None
     if head is not None and body is not None and head / body < MIN_DOMINANCE:
         out.append(f'точка входа не главнее текста: {head:.0f} против {body:.0f} '
                    f'(нужно в {MIN_DOMINANCE:g} раза)')
