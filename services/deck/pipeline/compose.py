@@ -24,6 +24,7 @@ import jsonschema
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import get_api_key, get_model, get_base_url  # noqa: E402
+from evidence import confirmed_in_text  # noqa: E402
 from verbatim import verbatim_diff, collect_author_text  # noqa: E402
 
 # base_url Polza — как в CC-03 (проверен живым GET /models в той сессии).
@@ -144,6 +145,13 @@ def _user_message(text, mode, photos, prior_error, outline=None, shot_analyses=N
                 "сочиняется тобой как eyebrow.\n"
                 "- Текст слайда при этом дословный; скрин — вставка-пруф, не замена слов."
             )
+        # CC-22: числа, которые есть И на экране, И в тексте сотрудника. Только они вправе
+        # подняться в типографику слайда — правило дословности живёт в промпте, а перечень
+        # считает код (pipeline/evidence.py).
+        confirmed = confirmed_in_text(text, shot_analyses)
+        if confirmed:
+            values = ", ".join(item["value"] for item in confirmed)
+            parts.append("Числа, подтверждённые приложенными скриншотами: " + values + ".")
     if outline:
         # Фаза A уже спроектировала нарратив: заголовки всех слайдов + тип каждого + единый
         # грамматический стиль. Вёрстка (Фаза B) СЛЕДУЕТ плану: та же последовательность и

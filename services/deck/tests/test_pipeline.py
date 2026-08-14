@@ -377,3 +377,20 @@ def test_recompose_slide_preserves_verbatim(monkeypatch):
     assert len(client.chat.completions.calls) == 2
     retry_msg = client.chat.completions.calls[1][-1]["content"]
     assert "ДОСЛОВНОСТЬ" in retry_msg and "приёмки" in retry_msg
+
+
+def test_slide_marker_does_not_dictate_the_deck_size():
+    """«СЛАЙД 5» — служебная разметка порядка, а не закон «здесь ровно один слайд».
+
+    Планировщик читал такой заголовок как волю автора и выдавал ровно столько слайдов,
+    сколько разделов в исходнике, — сколько бы правил о делении ни стояло в промпте
+    (замер CC-23б: 18 против 25 на том же тексте без маркеров).
+    """
+    from clean import clean
+    text = "СЛАЙД 5. Дашборды\nЗаголовок: Вы узнаёте о провале плана\n\nСЛАЙД 6\nКрупная цифра: 12 992 031 ₽"
+    out = clean(text)
+    assert "СЛАЙД 5" not in out and "СЛАЙД 6" not in out
+    # Подпись раздела и слова автора остаются на месте.
+    assert "Дашборды" in out
+    assert "Вы узнаёте о провале плана" in out
+    assert "12 992 031 ₽" in out

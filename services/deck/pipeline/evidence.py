@@ -18,7 +18,7 @@
 """
 import re
 
-from .placement import _slide_text
+from placement import _slide_text
 
 # Сверка идёт по ЗНАЧЕНИЮ, а не по длине прогона цифр. Сверка размещения (`placement`)
 # берёт только длинные прогоны (≥3 цифр) — ей нужно понять, «та ли это картинка», и
@@ -175,3 +175,26 @@ def as_prompt_hint(found):
         return ""
     values = ", ".join(item["value"] for item in found)
     return f"Числа этого слайда, подтверждённые приложенным скриншотом: {values}."
+
+
+def confirmed_in_text(text, analyses):
+    """Числа, подтверждённые скриншотами, по ВСЕМУ тексту сотрудника.
+
+    На этапе компоновки слайдов ещё нет — есть текст целиком и разбор картинок. Правило
+    то же: в перечень попадает только число, которое есть и в тексте, и на каком-то экране.
+    Возвращает [{"value", "source"}] в порядке появления в тексте.
+    """
+    text_values = _values_in_text(text)
+    found, seen = [], set()
+    for source, analysis in (analyses or {}).items():
+        for raw in numbers_on_shot(analysis):
+            for digits, _raw, shot_unit, _prefix in _scan(raw):
+                if digits not in text_values or digits in seen:
+                    continue
+                phrase, text_unit = text_values[digits]
+                number = float(digits)
+                if number < 1000 and number == int(number)                         and not (_same_unit(text_unit, shot_unit) or text_unit):
+                    continue
+                seen.add(digits)
+                found.append({"value": phrase, "source": source})
+    return found
