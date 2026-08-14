@@ -364,6 +364,9 @@ LAYOUT_CSS = '''
    по всей зоне, и слайд перестаёт «висеть в верхней трети». Решение принимается по
    ФАКТИЧЕСКОЙ раскладке (см. pipeline/webbuild.fit_rhythm), а не на глаз. */
 .zone { position: absolute; display: flex; flex-direction: column; }
+/* Блок в колонке обязан уметь сжиматься: без этого flex держит его натуральную высоту,
+   и перегруженный слайд молча вылезает за поле вместо того, чтобы ужаться. */
+.zone > * { min-height: 0; }
 .zone--spread { justify-content: space-between; }
 /* Вертикальный ритм НЕ придумывается здесь: интервал каждого блока приходит из спеки
    (его назначает форма движка). Свои margin'ы между блоками были бы третьей моделью
@@ -425,14 +428,19 @@ LAYOUT_CSS = '''
 /* Витрина: слайд про сам интерфейс — экран забирает всю ширину зоны и становится героем. */
 .b-shot--showcase { align-self: stretch; width: 100%; }
 .b-shot--showcase .b-shot__frame { width: 100%; }
+/* Улика не имеет права вылезти за зону: если высоты не хватает, рамка сжимается вместе
+   с картинкой (пропорция держит `aspect-ratio`), а не рисуется своим размером поверх поля.
+   Ровно этим слайд 13 живого прогона уехал за нижнее поле на 17 px. */
 .b-shot__frame { display: flex; width: var(--shot-evidence-w); max-width: 100%;
-  min-height: 0; padding: var(--shot-pad); background: var(--surface-chalk);
-  border-radius: var(--shot-radius); }
+  height: auto; max-height: 100%; min-height: 0; padding: var(--shot-pad);
+  background: var(--surface-chalk); border-radius: var(--shot-radius); }
 /* Подложка контрастна фону: улика лежит НА поверхности, а не растворяется в ней. */
 .slide[data-bg="chalk"] .b-shot__frame { background: var(--surface-light); }
 .slide[data-bg="dark"] .b-shot__frame { background: var(--surface-dark); }
+/* Пропорция живёт на самой картинке: у рамки её нельзя — `aspect-ratio` считается по
+   border-box, и padding рамки перекашивает соотношение (тест ловит поля по бокам). */
 .b-shot__frame img { display: block; width: 100%; height: auto; max-height: 100%;
-  object-fit: contain; }
+  aspect-ratio: var(--media-ar); object-fit: contain; }
 .b-shot .shot-caption, .b-shot .callout-value { margin-top: var(--shot-caption-gap);
   align-self: flex-start; }
 .b-shot--missing { border: var(--hairline) dashed var(--decor-line);
