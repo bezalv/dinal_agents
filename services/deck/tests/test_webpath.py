@@ -327,3 +327,52 @@ def test_number_bound_by_thin_spaces_survives(browser):
         {'type': 'number', 'role': 'display', 'text': format_number_text('12 992 031 ₽'),
          'col': 0, 'span': 6}]})
     assert not [p for p in hard_issues(_shot(browser, spec)) if 'число разорвано' in p]
+
+
+# ------------------------------------------------- уроки разбора CC-24б
+
+def test_number_does_not_excuse_a_missing_heading(browser):
+    """Цифра — точка входа только там, где заголовка нет вовсе.
+
+    На слайде-доказательстве число И ЕСТЬ высказывание. Но если заголовок в спеке был
+    и потерялся по дороге, число не имеет права его оправдывать: ровно так слайд без
+    заголовка и кикера прошёл все проверки в CC-24.
+    """
+    # Слайд БЕЗ заголовка, но спека его требовала: ровно то состояние, в котором колода
+    # CC-24 доехала до владельца.
+    spec = _spec({'layout': 'flow', 'bg': 'light', 'blocks': [
+        {'type': 'kpi_row', 'items': [{'value': '108 сделок', 'label': 'закрыты рано'},
+                                      {'value': '214 сделок', 'label': 'ушли к конкуренту'}],
+         'gap': 40},
+        {'type': 'text', 'role': 'body', 'content': 'Клиент был готов. Не дожали.'}]})
+    browser.open(deck_html(spec, embed_fonts=False))
+    from engine.domcheck import Snapshot as _S
+    shot = _S(browser.geometry('#s1'), 1, 1, ['eyebrow', 'heading', 'kpi_row', 'text'])
+    problems = hard_issues(shot)
+    assert any('не доехал' in p for p in problems), problems
+    assert any('без точки входа' in p for p in problems), problems
+
+
+def test_empty_top_band_is_caught():
+    """Содержание, начинающееся сильно ниже своей зоны, — дефект: обычно так выглядит
+    потерянный заголовок. Мерим от ЗОНЫ: у раздела она сама начинается с середины слайда.
+
+    Снимок собран руками — браузер такую раскладку больше не производит (блоки в зоне
+    не сжимаются), а правило проверять всё равно нужно.
+    """
+    geometry = {
+        'width': 1280, 'height': 720,
+        'zones': [{'x': 72, 'y': 72, 'w': 1136, 'h': 576, 'anchor': 'flex-start'}],
+        'nodes': [{
+            'kind': 'text', 'layer': 'content', 'block': 'kpi_row',
+            'rect': {'x': 72, 'y': 320, 'w': 400, 'h': 58},
+            'ink': {'x': 72, 'y': 320, 'w': 380, 'h': 58},
+            'lineHeight': 58,
+            'runs': [{'text': '89,8 млн ₽', 'size': 43.5, 'color': '111C24',
+                      'weight': 800, 'italic': False}],
+        }],
+    }
+    problems = hard_issues(Snapshot(geometry, 2, 3, ['kpi_row']))
+    assert any('верхняя полоса' in p for p in problems), problems
+
+

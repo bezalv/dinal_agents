@@ -126,7 +126,7 @@ def choose_slide(cap, slide, index, total, photos_dir, history=None):
     run, last_archetype = _run_length(history or [])
     best = None
     for variant, geometry in zip(variants, geometries):
-        snapshot = Snapshot(geometry, index, total)
+        snapshot = Snapshot(geometry, index, total, _expected_blocks(variant))
         if hard_issues(snapshot):
             continue                     # не влез, наехал, вылез — вариант выбрасывается
         archetype = variant.get('layout')
@@ -380,9 +380,20 @@ def _tuned_rhythm(cap, slides, photos_dir, total):
     return fixed
 
 
+def _expected_blocks(slide):
+    """Типы блоков, которые обязаны оказаться на слайде. Пустой блок ничего не рисует."""
+    kinds = []
+    for block in slide.get('blocks', []):
+        kind = block.get('type')
+        if kind in ('rule', 'hairline'):
+            continue                      # декор без текста — его рисует фигура, не надпись
+        kinds.append(kind)
+    return kinds
+
+
 def _snapshot_issues(cap, slides, photos_dir, total):
     cap.open(_page(slides, photos_dir), base_dir=photos_dir)
-    return [hard_issues(Snapshot(geometry, i, total))
+    return [hard_issues(Snapshot(geometry, i, total, _expected_blocks(slides[i - 1])))
             for i, geometry in enumerate(cap.deck_geometry(), 1)]
 
 
@@ -424,7 +435,7 @@ def render_deck(spec, out_pptx, photos_dir='.', choose=True, exact_faces=False,
         cap.open(_page(slides, photos_dir), base_dir=photos_dir)
         geometries = cap.deck_geometry()
         for i, geometry in enumerate(geometries, 1):
-            snapshot = Snapshot(geometry, i, total)
+            snapshot = Snapshot(geometry, i, total, _expected_blocks(slides[i - 1]))
             # В отчёте нарушения и советы РАЗДЕЛЕНЫ. Смешать их — значит снова получить
             # красивое «0 претензий», за которым не видно, что именно проверено.
             hard = hard_issues(snapshot)

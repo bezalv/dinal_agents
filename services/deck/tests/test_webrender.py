@@ -204,3 +204,41 @@ def test_weight_threshold_matches_powerpoint_bold(deck):
              for p in sh.text_frame.paragraphs for r in p.runs]
     assert any(bolds) and not all(bolds)
     assert BOLD_FROM == 600
+
+
+def test_no_block_disappears_between_spec_and_pptx(browser, tmp_path):
+    """Сквозной инвариант: каждый блок спеки доезжает до .pptx.
+
+    Слайд 2 колоды CC-24 потерял кикер и заголовок между спекой и файлом — и ни одна
+    проверка этого не заметила, а отчёт рапортовал «0 нарушений». Инвариант уровня
+    дословности: блок либо на слайде, либо сборка называет это ошибкой.
+    """
+    from pptx import Presentation
+
+    from engine.html import deck_html
+    from pipeline.webbuild import _expected_blocks
+
+    spec = {'slides': [{
+        'layout': 'kpi-band', 'bg': 'light', 'blocks': [
+            {'type': 'eyebrow', 'text': 'ГДЕ УТЕКАЮТ ДЕНЬГИ', 'slot': 'head', 'gap': 40},
+            {'type': 'heading', 'role': 'h3', 'slot': 'head', 'gap': 40,
+             'text': 'Дело не в том, что менеджеры мало продают.'},
+            {'type': 'text', 'role': 'body', 'slot': 'head',
+             'content': 'Дело в том, что потери не видно.'},
+            {'type': 'kpi_row', 'slot': 'kpi',
+             'items': [{'value': '89,8 млн ₽', 'label': 'потерянных возможностей'},
+                       {'value': '13 млн ₽', 'label': 'заморожено в сделках'}]},
+            {'type': 'text', 'role': 'body', 'slot': 'foot',
+             'content': 'Это выгрузка из реального проекта.'}]}]}
+
+    browser.open(deck_html(spec, embed_fonts=False))
+    out = tmp_path / 'deck.pptx'
+    build_pptx([browser.geometry('#s1')], out)
+
+    text = ' '.join(' '.join(shape.text_frame.text.split())
+                    for slide in Presentation(str(out)).slides
+                    for shape in slide.shapes if shape.has_text_frame)
+    for expected in ('ГДЕ УТЕКАЮТ ДЕНЬГИ', 'Дело не в том, что менеджеры мало продают.',
+                     'Дело в том, что потери не видно.', '89,8', '13', 'выгрузка'):
+        assert expected in text, f'блок спеки не доехал до pptx: {expected}'
+    assert 'text' in _expected_blocks(spec['slides'][0])

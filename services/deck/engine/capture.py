@@ -191,7 +191,15 @@ _JS = r"""
   }
 
   walk(root)
-  return { width: px(base.width), height: px(base.height), nodes }
+
+  // Зоны архетипа — рамка ожиданий для проверок: «пусто сверху» имеет смысл только
+  // относительно ЗОНЫ. У раздела зона начинается с середины слайда, и мерить его
+  // пустоту от рабочего поля значит объявлять дефектом сам архетип.
+  const zones = [...root.querySelectorAll('.zone')].map((zone) => {
+    const r = rectOf(zone)
+    return { ...r, anchor: getComputedStyle(zone).justifyContent }
+  })
+  return { width: px(base.width), height: px(base.height), nodes, zones }
 }
 """
 

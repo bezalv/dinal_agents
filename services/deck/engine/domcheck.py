@@ -82,10 +82,13 @@ def _overlap(a, b):
 class Snapshot:
     """Снятый слайд в терминах, которые понимают проверки и оценка движка."""
 
-    def __init__(self, geometry, index=None, total=None):
+    def __init__(self, geometry, index=None, total=None, expected_blocks=None):
         self.geometry = geometry
         self.index = index
         self.total = total
+        # Типы блоков, которые ОБЯЗАНЫ быть на слайде (из спеки). Снимок сам по себе не
+        # знает, чего на слайде не хватает: пропажу видно только в сравнении с заданием.
+        self.expected_blocks = list(expected_blocks or [])
         self.nodes = geometry['nodes']
         # Содержание — только слой `content`: декор (подложка-цифра, знак, плита) и
         # служебный слой в проверках содержания не участвуют, иначе бледный знак
@@ -103,6 +106,16 @@ class Snapshot:
                          for n in self.texts if n.get('block') not in _NAV_BLOCKS]
         self.boxes = [Box(*_rect(n), False, n['kind'], 'content', 1.0, None, _rect(n, False))
                       for n in self.content if n['kind'] in ('text', 'image')]
+
+    @property
+    def missing_blocks(self):
+        """Блоки спеки, которых на слайде нет. Пусто — если задание выполнено целиком."""
+        from collections import Counter
+        drawn = Counter(n.get('block') for n in self.content if n.get('block'))
+        # `kpi_row` рисуется несколькими надписями, `steps` — тоже: считаем присутствие,
+        # а не количество.
+        wanted = Counter(self.expected_blocks)
+        return [kind for kind in wanted if not drawn.get(kind)]
 
     @property
     def accents(self):
@@ -173,6 +186,12 @@ def hard_issues(snapshot):
     if not boxes:
         return ['на слайде нет содержания']
 
+    # 0. Блоки спеки не имеют права пропадать молча. Инвариант уровня дословности:
+    # каждый блок задания либо на слайде, либо сборка называет это ошибкой. Слайд 2
+    # колоды CC-24 потерял кикер и заголовок — и все проверки промолчали.
+    for kind in snapshot.missing_blocks:
+        out.append(f'блок спеки не доехал до слайда: {kind}')
+
     # 1. Поля слайда
     for box in boxes:
         if (box.x < MARGIN - BOUNDS_TOLERANCE or box.y < MARGIN - BOUNDS_TOLERANCE
@@ -180,6 +199,18 @@ def hard_issues(snapshot):
                 or box.y + box.h > SLIDE_H - MARGIN + BOUNDS_TOLERANCE):
             out.append(f'{box.kind} выходит за рабочее поле '
                        f'({box.x:.0f},{box.y:.0f} {box.w:.0f}x{box.h:.0f})')
+
+    # 1б. Пустая ВЕРХНЯЯ полоса — жёстко, в отличие от нижней. Воздух внизу бывает
+    # замыслом, а содержание, начинающееся сильно ниже своей зоны, — почти всегда
+    # потерянный блок. Мерим от ЗОНЫ: у раздела она сама начинается с середины слайда,
+    # и мерить от рабочего поля значит объявлять дефектом сам архетип.
+    top_zones = [z for z in snapshot.geometry.get('zones', [])
+                 if z.get('anchor') in (None, 'flex-start', 'normal')]
+    if top_zones:
+        zone_top = min(z['y'] for z in top_zones)
+        head_gap = min(b.y for b in boxes) - zone_top
+        if head_gap > EMPTY_TAIL_MAX:
+            out.append(f'верхняя полоса пуста на {head_gap:.0f}px')
 
     # 2. Воздух
     fill = _ink_area(boxes) / (SLIDE_W * SLIDE_H)
@@ -192,7 +223,14 @@ def hard_issues(snapshot):
     #     не ловит: на плоском титуле h3 (28) против small (17) даёт ровно 2.0 и проходит,
     #     хотя заголовок там размером с текст. Именно так CC-21в получил «0 претензий»
     #     на колоде без единой доминанты.
-    head = max((size for size, kind in snapshot.by_block if kind in _HEAD_BLOCKS), default=None)
+    # Число засчитывается точкой входа, когда оно И ЕСТЬ высказывание слайда. Но если
+    # заголовок БЫЛ В СПЕКЕ и не доехал до слайда, цифра не имеет права его оправдывать:
+    # ровно так слайд без заголовка и кикера прошёл все проверки в CC-24.
+    lost_heading = 'heading' in snapshot.missing_blocks
+    head_kinds = ('heading',) if lost_heading else _HEAD_BLOCKS
+    head = max((size for size, kind in snapshot.by_block if kind in head_kinds), default=None)
+    if lost_heading and head is None:
+        out.append('слайд остался без точки входа: заголовок был в спеке и не доехал')
     body = max((size for size, kind in snapshot.by_block if kind in _BODY_BLOCKS), default=None)
     # Слайд-читалка (шаги, карточки, поля) — это параллельная структура, а не заявление:
     # там держит форма, а не крупная точка входа. Требовать двукратный разрыв на таком
