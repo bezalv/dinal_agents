@@ -210,3 +210,50 @@ def test_short_deck_gets_no_dark_slide():
         {"blocks": [{"type": "heading", "text": "Два"}]},
     ]})[0]
     assert all(s.get("bg") != "dark" for s in out["slides"])
+
+
+def test_shot_without_a_number_beside_it_becomes_a_showcase():
+    """Улика доказывает СКАЗАННОЕ. Если на слайде нет ни числа, ни ряда цифр, доказывать
+    нечего — и «улика» превращается в картинку в углу посреди пустоты.
+
+    Зеркало правила про заголовок (CC-13 Ф2в): нельзя ужимать в улику то, что на слайде
+    единственное содержание.
+    """
+    from pipeline.form import validate_shot_roles
+
+    thin = {"slides": [{"blocks": [
+        {"type": "eyebrow", "text": "02 · ОТКАЗЫ"},
+        {"type": "heading", "role": "h3", "text": "Вердикт и скрипт реанимации"},
+        {"type": "shot", "source": "a.png", "role": "evidence", "caption": "AI-анализ"}]}]}
+    out = validate_shot_roles(thin)
+    assert out["slides"][0]["blocks"][2]["role"] == "showcase"
+
+
+def test_shot_beside_a_number_stays_an_evidence():
+    """Рядом с крупной цифрой скриншот остаётся уликой: там он и правда доказательство."""
+    from pipeline.form import validate_shot_roles
+
+    proof = {"slides": [{"blocks": [
+        {"type": "number", "role": "display", "text": "1 132 269 ₽"},
+        {"type": "text", "role": "lead", "content": "уже вернулись в кассу."},
+        {"type": "shot", "source": "b.png", "role": "evidence", "caption": "Панель"}]}]}
+    out = validate_shot_roles(proof)
+    assert out["slides"][0]["blocks"][2]["role"] == "evidence"
+
+
+def test_panoramic_shot_cannot_be_a_thumbnail_evidence(tmp_path):
+    """Панорамный скриншот в боковой зоне вырождается в ленту, а не в улику.
+
+    Замер кульминации: зона 553 px, пропорция 3.35 — высота 165 px при минимуме
+    читаемой рамки 150. Формально проходит, глазами — полоска, потерянная в углу.
+    """
+    from PIL import Image
+
+    from pipeline.form import validate_shot_roles
+
+    Image.new("RGB", (1688, 504), "white").save(tmp_path / "wide.png")
+    spec = {"slides": [{"blocks": [
+        {"type": "number", "role": "display", "text": "1 132 269 ₽"},
+        {"type": "shot", "source": "wide.png", "role": "evidence", "caption": "Панель"}]}]}
+    out = validate_shot_roles(spec, str(tmp_path))
+    assert out["slides"][0]["blocks"][1]["role"] == "showcase"

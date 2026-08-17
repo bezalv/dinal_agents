@@ -17,6 +17,7 @@ CC-12 Ф5 шесть отказов из шести были АРИФМЕТИЧ�
                          посчитать их: счётчик прямо показывает, усвоен ли новый контракт.
 """
 import copy
+from pathlib import Path
 import re
 
 from engine.brand import DOMINANCE_REQUIRED_ABOVE, MIN_DOMINANCE, TYPE
@@ -489,6 +490,53 @@ def _is_closing(slide):
 
 # --------------------------------------------------------------- вход модуля
 
+# Блоки, которые делают скриншот УЛИКОЙ: рядом есть своя цифра, и она — главное.
+_NUMERIC_BLOCKS = ("number", "kpi_row")
+
+# Панорамный скриншот: шире высоты во столько раз, что в боковой зоне превращается
+# в полоску. Замер кульминации: зона `aside` 553 px, пропорция 3.35 -> высота 165 px
+# при минимуме читаемой рамки 150. Формально проходит, глазами — лента, потерянная
+# в углу. Такому скриншоту место во всю ширину, а не сбоку.
+PANORAMIC_RATIO = 3.0
+
+
+def _shot_ratio(source, photos_dir):
+    path = Path(photos_dir or ".") / str(source)
+    if not path.exists():
+        return None
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.width / im.height if im.height else None
+    except Exception:  # noqa: BLE001 — нечитаемый файл роль не меняет
+        return None
+
+
+def validate_shot_roles(spec, photos_dir="."):
+    """Роль скриншота: выбор модели — подсказка, решение — за движком.
+
+    Правило: если рядом со скриншотом на слайде НЕТ ни крупного числа, ни ряда цифр, он
+    не может быть уликой. Улика доказывает уже сказанное; когда сказать нечего, кроме неё
+    самой, «улика» превращается в картинку в углу, вокруг которой пусто. Такой скриншот
+    повышается до витрины: он и есть содержание слайда.
+
+    Зеркало правила CC-13 Ф2в про заголовок: нельзя освобождать место для доминанты,
+    которой нет, — и нельзя ужимать в улику то, что на слайде единственное содержание.
+    """
+    out = copy.deepcopy(spec)
+    for slide in out.get("slides", []):
+        blocks = slide.get("blocks", [])
+        alone = not any(b.get("type") in _NUMERIC_BLOCKS for b in blocks)
+        for block in blocks:
+            if block.get("type") != "shot":
+                continue
+            ratio = _shot_ratio(block.get("source"), photos_dir)
+            panoramic = ratio is not None and ratio >= PANORAMIC_RATIO
+            if alone or panoramic:
+                block["role"] = "showcase"
+    return out
+
+
 def apply_form(spec, photos_dir="."):
     """Полный проход формы: снять поля модели -> кегли -> фоны.
 
@@ -499,4 +547,5 @@ def apply_form(spec, photos_dir="."):
     spec = assign_roles(spec, photos_dir)
     spec = assign_gaps(spec)      # забрали интервалы — обязаны их и назначить
     spec = assign_backgrounds(spec)
+    spec = validate_shot_roles(spec, photos_dir)
     return spec, counter

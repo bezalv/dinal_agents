@@ -414,6 +414,11 @@ def render_deck(spec, out_pptx, photos_dir='.', choose=True, exact_faces=False,
     total = len(slides)
     report = {'slides': total, 'chosen': 0, 'issues': {}, 'scores': {}}
 
+    # Пропорции скриншотов нужны и выбору архетипа, и правилам ролей: без этого
+    # `media_aspect` молча равен None, и панорамный пруф остаётся в боковой зоне.
+    from engine.layout import set_photos_dir
+    set_photos_dir(photos_dir)
+
     with Capture() as cap:
         if choose:
             picked, history = [], []
