@@ -394,3 +394,68 @@ def test_slide_marker_does_not_dictate_the_deck_size():
     assert "Дашборды" in out
     assert "Вы узнаёте о провале плана" in out
     assert "12 992 031 ₽" in out
+
+
+# ------------------------------------------- CC-27 Ф0: пересборка не роняет колоду
+
+def _slide_without_roles(txt):
+    """Слайд ровно в том виде, в каком его вернула модель на живом прогоне CC-26:
+    осмысленный, валидный по схеме — и без единой ступени кегля, потому что ступени
+    назначает форма, а не композитор."""
+    return {"blocks": [
+        {"type": "heading", "text": txt},
+        {"type": "text", "content": "Абзац, у которого нет и не должно быть роли от модели."},
+    ]}
+
+
+def test_missing_role_is_a_claim_not_a_crash():
+    """Репро блокера CC-26: спека валидна по схеме, но роль не проставлена.
+
+    Раньше замер падал голым `KeyError: 'role'` из середины укладки — колода рушилась
+    целиком после оплаченного планирования. Теперь это претензия дизайн-кода, а такую
+    сборка умеет пережить: слайд уходит на ремонт или пересборку.
+    """
+    from engine.brand import CompositionError
+    from engine.measure import validate_spec
+    from engine.layout import measure_block
+
+    spec = {"slides": [_slide_without_roles("Заголовок без ступени")]}
+    validate_spec(spec)                       # схема довольна — роль в ней необязательна
+    with pytest.raises(CompositionError, match="role"):
+        measure_block(spec["slides"][0]["blocks"][1], 800)
+
+
+def test_html_does_not_quietly_invent_a_type_step():
+    """Шаблон не имеет права подставить «разумный кегль» вместо отсутствующего.
+
+    Молчаливый дефолт — это и есть то, из-за чего причина падения CC-26 пряталась:
+    колода собралась бы не той типографикой и никто бы не узнал.
+    """
+    from engine.brand import CompositionError
+    from engine.html import deck_html
+
+    with pytest.raises(CompositionError, match="role"):
+        deck_html({"slides": [_slide_without_roles("Без ступени")]}, embed_fonts=False)
+
+
+def test_recomposed_slide_goes_through_form_like_every_other(monkeypatch, tmp_path):
+    """Слайд, вернувшийся от модели, проходит форму НАРАВНЕ с остальными.
+
+    Живой прогон CC-26: пересобранный слайд миновал форму, приезжал без ступеней и ронял
+    сборку. Здесь модель возвращает ровно такой слайд — колода обязана собраться, а у
+    вернувшихся блоков обязаны появиться ступени кегля.
+    """
+    from pipeline import build as build_mod
+
+    deck = {"slides": [_valid_slide("Раз"), dict(_UNREPAIRABLE), _valid_slide("Три")]}
+    monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
+    monkeypatch.setattr(build_mod, "repair_slide",
+                        lambda *a, **k: (_ for _ in ()).throw(build_mod.RepairFailed("не мой случай")))
+    monkeypatch.setattr(build_mod, "recompose_slide",
+                        lambda *a, **k: [_slide_without_roles("Пересобранный без ступеней")])
+
+    out = tmp_path / "deck.pptx"
+    result = build_mod.build_deck("текст", [], "live", out, str(tmp_path), {})
+    assert out.is_file(), "колода обязана собраться, а не упасть на слайде без ступеней"
+    assert result["build_stats"]["slides_recomposed"] == 1

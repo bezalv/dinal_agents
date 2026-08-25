@@ -19,7 +19,7 @@
 from collections import namedtuple
 
 from .brand import (
-    COLUMNS, GUTTER, MARGIN, SLIDE_H, SLIDE_W, TYPE, LINE_BASE,
+    COLUMNS, CompositionError, GUTTER, MARGIN, SLIDE_H, SLIDE_W, TYPE, LINE_BASE,
     accent_segments, chrome_rects, measure, measure_rich, split_words, text_line_width,
 )
 
@@ -288,6 +288,27 @@ def cta_width(block, w):
     return min(w, text_line_width(block["text"], CTA_ROLE) + 2 * CTA_PAD_X + CTA_SAFETY)
 
 
+def role_of(block):
+    """Ступень типошкалы блока. Роли назначает ФОРМА (`pipeline/form.assign_roles`) —
+    ни композитор, ни пересборка их не присылают.
+
+    Отсутствие роли значит одно: спека дошла до замера, минуя форму. Раньше это был голый
+    `KeyError` из середины замера — на живой колоде он рушил всю сборку после оплаченного
+    планирования (CC-26). Ошибка дизайн-кода — это `CompositionError`: слайд уходит на
+    ретрай, колода живёт.
+    """
+    role = block.get("role")
+    if role is None:
+        raise CompositionError(
+            f'блок «{block.get("type")}» без ступени кегля (role): спека не прошла форму движка'
+        )
+    if role not in TYPE:
+        raise CompositionError(
+            f'блок «{block.get("type")}»: неизвестная ступень кегля «{role}»'
+        )
+    return role
+
+
 def measure_block(block, w):
     """Высота блока при ЗАДАННОЙ ширине (px). Ширину даёт зона — блок её не выдумывает."""
     t = block["type"]
@@ -300,15 +321,15 @@ def measure_block(block, w):
     if t == "heading":
         segments = accent_segments(block["text"], block.get("accent"))
         if segments is not None:
-            return measure_rich(segments, block["role"], w)
-        return measure(block["text"], block["role"], w)
+            return measure_rich(segments, role_of(block), w)
+        return measure(block["text"], role_of(block), w)
     if t == "number":
-        return measure(block["text"], block["role"], w)
+        return measure(block["text"], role_of(block), w)
     if t == "text":
-        return measure_paras(as_paras(block["content"]), block["role"], w)
+        return measure_paras(as_paras(block["content"]), role_of(block), w)
     if t == "list":
         lines = [f"—  {it}" for it in block["items"]]
-        return measure_paras(lines, block["role"], w)
+        return measure_paras(lines, role_of(block), w)
     if t == "card":
         role = block.get("role", "small")
         inner = measure_paras(block["paras"], role, w - 2 * CARD_PAD)
