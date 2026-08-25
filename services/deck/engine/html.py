@@ -24,9 +24,13 @@ from . import layout
 from .brand import COLUMNS, GUTTER, LOGO_CLEAR, LOGO_H, MARGIN, SLIDE_H, SLIDE_W
 from .css import stylesheet
 
-# Тип блока -> ступень типошкалы по умолчанию, когда роль не объявлена.
-_DEFAULT_ROLE = {'eyebrow': 'eyebrow', 'text': 'body', 'list': 'body', 'card': 'body',
-                 'heading': 'h2', 'number': 'display'}
+# Ступень этих блоков назначает ФОРМА по замеру: своей у них нет и быть не может.
+# Подставить здесь «разумный дефолт» — значит молча сверстать слайд не тем кеглем и
+# спрятать то, что спека не прошла форму (ровно так пряталась причина падения CC-26).
+_FORM_ROLE_BLOCKS = ('heading', 'text', 'number', 'list')
+
+# Тип блока -> ступень типошкалы по умолчанию для блоков, чья ступень не обсуждается.
+_DEFAULT_ROLE = {'eyebrow': 'eyebrow', 'card': 'body'}
 
 # Тип блока -> цветовая роль по умолчанию. Тот же словарь, что у старого рендера.
 _DEFAULT_COLOR = {'eyebrow': 'accent', 'heading': 'strong', 'number': 'strong',
@@ -56,7 +60,10 @@ def _mark_unused(block):
 
 
 def _classes(block, extra=()):
-    role = block.get('role') or _DEFAULT_ROLE.get(block['type'])
+    if block['type'] in _FORM_ROLE_BLOCKS:
+        role = layout.role_of(block)
+    else:
+        role = block.get('role') or _DEFAULT_ROLE.get(block['type'])
     color = block.get('color') or _DEFAULT_COLOR.get(block['type'], 'body')
     names = [f'b-{block["type"]}']
     if role:
@@ -301,8 +308,15 @@ def group_blocks(slide):
     return slots, grouped
 
 
-def slide_html(slide, index, total, photos_dir='.', missing=None, continued=False):
-    """Один слайд: декор, зоны с блоками, служебный слой."""
+def slide_html(slide, index, total, photos_dir='.', missing=None, continued=False,
+               dom_id=None):
+    """Один слайд: декор, зоны с блоками, служебный слой.
+
+    `dom_id` — идентификатор элемента на странице. По умолчанию он совпадает с позицией
+    в колоде, но на странице ПЕРЕБОРА все варианты стоят «в одной позиции», и общий id
+    делал их неразличимыми: геометрия снималась по `#s10` и четырежды возвращала первый
+    вариант. Перебор при этом честно рапортовал об оценках — чужих (CC-27).
+    """
     missing = missing if missing is not None else []
     archetype = layout.archetype_of(slide)
     # Фон живёт в поле `bg` — так его назначает форма и так его читает старый рендер.
@@ -310,9 +324,14 @@ def slide_html(slide, index, total, photos_dir='.', missing=None, continued=Fals
     slots, grouped = group_blocks(slide)
     zone_by_slot = layout.resolve_zones(slide)
 
+    # Зоны рисуются ВСЕ, включая пустые. Пустая зона ничего не показывает (она абсолютно
+    # спозиционирована и не влияет на соседей), но обязана быть видна проверкам: раскладка
+    # на две колонки с одной пустой колонкой формально безупречна и фактически — слайд,
+    # съехавший в половину холста. Пока пустые зоны не попадали в DOM, проверять было
+    # нечего (КП «Ханты-Мансийск», слайд сроков — CC-27).
     zones = ''.join(
         _zone_html(slide, slot, grouped[slot], zone_by_slot[slot], photos_dir, missing)
-        for slot in slots if grouped[slot])
+        for slot in slots)
 
     chrome = f'<div class="chrome-page t-small c-muted">{index:02d} / {total:02d}</div>'
     if index == 1 or index == total:
@@ -324,7 +343,7 @@ def slide_html(slide, index, total, photos_dir='.', missing=None, continued=Fals
     # Второй слайд разворота: кикер приглушён и отбит чертой связки — «это продолжение»,
     # а не новый раздел с тем же названием.
     spread = ' slide--continued' if continued else ''
-    return (f'<section class="slide a-{archetype}{with_logo}{spread}" id="s{index}"'
+    return (f'<section class="slide a-{archetype}{with_logo}{spread}" id="{dom_id or f"s{index}"}"'
             f' data-bg="{bg}" data-archetype="{archetype}">'
             f'{_decor_html(slide)}{zones}{chrome}</section>')
 
@@ -358,7 +377,7 @@ def deck_html(spec, photos_dir='.', embed_fonts=True, missing=None, as_position=
     slides = spec['slides']
     continued = _spread_flags(slides)
     body = ''.join(slide_html(s, *(as_position or (i, len(slides))), photos_dir, missing,
-                              continued=continued[i - 1])
+                              continued=continued[i - 1], dom_id=f's{i}')
                    for i, s in enumerate(slides, 1))
     css = stylesheet(embed_fonts=embed_fonts) + chr(10) + LAYOUT_CSS
     return ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'

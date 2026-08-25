@@ -175,6 +175,17 @@ def soft_issues(snapshot):
     return out
 
 
+def _zone_has_content(zone, boxes):
+    """Стоит ли в зоне хоть что-нибудь. Считаем по ЦЕНТРУ бокса: блок принадлежит зоне,
+    в которой лежит его середина, — краем он может задевать соседнюю."""
+    for box in boxes:
+        cx, cy = box.x + box.w / 2, box.y + box.h / 2
+        if (zone['x'] <= cx <= zone['x'] + zone['w']
+                and zone['y'] <= cy <= zone['y'] + zone['h']):
+            return True
+    return False
+
+
 def hard_issues(snapshot):
     """ЖЁСТКИЕ правила дизайн-кода: нарушил — вариант выбрасывается.
 
@@ -211,6 +222,15 @@ def hard_issues(snapshot):
         head_gap = min(b.y for b in boxes) - zone_top
         if head_gap > EMPTY_TAIL_MAX:
             out.append(f'верхняя полоса пуста на {head_gap:.0f}px')
+
+    # 1в. Пустая ЗОНА архетипа. Раскладка на две колонки, у которой одна колонка пуста,
+    # формально безупречна: поля целы, воздуха достаточно, блоки на месте — и при этом
+    # содержание съехало в половину слайда, а вторая зияет. Такой вариант обязан
+    # проигрывать простому потоку, а не побеждать его (КП «Ханты-Мансийск», слайд сроков).
+    for zone in snapshot.geometry.get('zones', []):
+        if not _zone_has_content(zone, boxes):
+            out.append(f'зона раскладки пуста ({zone["w"]:.0f}x{zone["h"]:.0f} '
+                       f'в {zone["x"]:.0f},{zone["y"]:.0f})')
 
     # 2. Воздух
     fill = _ink_area(boxes) / (SLIDE_W * SLIDE_H)

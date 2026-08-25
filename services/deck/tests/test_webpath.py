@@ -377,3 +377,81 @@ def test_empty_top_band_is_caught():
     assert any('верхняя полоса' in p for p in problems), problems
 
 
+
+
+# ------------------------------------------- CC-27: перебор меряет то, что выбирает
+
+def test_candidates_on_one_page_are_distinguishable():
+    """Каждый вариант обязан иметь свой id в DOM.
+
+    Страница перебора рисует варианты «в одной позиции колоды» (as_position), и id
+    слайда собирался из НОМЕРА позиции — то есть у всех вариантов был один и тот же.
+    Геометрия снимается по id, поэтому все варианты возвращали геометрию ПЕРВОГО:
+    отбраковка и оценка сравнивали вариант сам с собой, а колода получала случайного
+    победителя. Нашлось при разборе колоды КП (слайд сроков уехал в половину холста).
+    """
+    slides = [
+        {"bg": "light", "layout": "flow", "blocks": [
+            {"type": "heading", "role": "h2", "text": "Один"}]},
+        {"bg": "light", "layout": "split", "params": {"ratio": 40}, "blocks": [
+            {"type": "heading", "role": "h2", "text": "Два"}]},
+    ]
+    html = deck_html({"slides": slides}, embed_fonts=False, as_position=(7, 12))
+    ids = re.findall(r'<section class="slide[^"]*" id="([^"]+)"', html)
+    assert len(set(ids)) == len(slides), f"варианты неразличимы по id: {ids}"
+    # Позиция в колоде при этом у всех одна — ради неё as_position и существует.
+    assert html.count("07 / 12") == len(slides)
+
+
+def test_empty_zone_is_a_hard_claim(browser):
+    """Раскладка на две колонки с одной пустой колонкой — брак, а не вариант.
+
+    Формально такой слайд безупречен: поля целы, воздух есть, блоки на месте. Фактически
+    содержание съехало в половину холста (КП «Ханты-Мансийск», слайд со сроками).
+    """
+    slide = {"bg": "light", "layout": "split", "params": {"ratio": 40}, "blocks": [
+        {"type": "steps", "items": [{"num": str(i), "text": f"Шаг номер {i}"}
+                                    for i in range(1, 5)]},
+    ]}
+    claims = hard_issues(_shot(browser, {"slides": [slide]}))
+    assert any("зона раскладки пуста" in c for c in claims), claims
+
+
+def test_candidates_are_measured_each_by_itself(browser):
+    """Снятая геометрия РАЗНЫХ кандидатов обязана различаться.
+
+    Самый дорогой из известных нам дефектов: страница перебора рисует варианты «в одной
+    позиции колоды», id слайда собирался из номера позиции — и все варианты возвращали
+    геометрию первого. Отбраковка и оценка при этом честно работали: они сравнивали
+    вариант сам с собой. Дефект прожил четыре задачи (CC-23в … CC-27) и не ловился ничем:
+    колода собиралась, проверки молчали, победитель был случайным.
+
+    Тест дешёвый и держит весь класс: если снимок кандидатов снова начнёт сливаться,
+    он падает здесь, а не через месяц на листе у владельца.
+    """
+    variants = [
+        {"bg": "light", "layout": "flow", "blocks": [
+            {"type": "heading", "role": "h3", "text": "Заголовок потоком"},
+            {"type": "text", "role": "body", "content": "Абзац под ним."}]},
+        {"bg": "light", "layout": "split", "params": {"ratio": 40}, "blocks": [
+            {"type": "heading", "role": "hero", "text": "Заголовок колонкой"},
+            {"type": "text", "role": "lead", "content": "Абзац сбоку."}]},
+        {"bg": "dark", "layout": "flow", "blocks": [
+            {"type": "number", "role": "display", "text": "1 132 269 ₽"}]},
+    ]
+    # Именно страница ПЕРЕБОРА: все варианты стоят «в одной позиции колоды». Без
+    # as_position id раздавались бы по порядку, и тест не проверял бы того случая,
+    # ради которого написан.
+    browser.open(deck_html({"slides": variants}, embed_fonts=False, as_position=(7, 12)),
+                 base_dir=None)
+    ids = browser.slide_ids()
+    assert len(set(ids)) == len(variants), f"варианты неразличимы по id: {ids}"
+
+    snapshots = [Snapshot(g, 1, 1) for g in browser.deck_geometry()]
+    fingerprints = [
+        (tuple(sorted(round(size) for size in snap.sizes)),
+         tuple(sorted((round(b.x), round(b.y), round(b.w)) for b in snap.boxes)))
+        for snap in snapshots
+    ]
+    assert len(set(fingerprints)) == len(variants), (
+        "кандидаты сняты одинаково — геометрия берётся не у своего варианта")
