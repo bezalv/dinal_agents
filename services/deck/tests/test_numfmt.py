@@ -140,3 +140,37 @@ def test_number_formatting_does_not_disturb_verbatim():
     missing, fabricated = verbatim_diff(author_before, formatted)
     assert missing == {} or not missing, f"пропали слова: {missing}"
     assert not fabricated, f"выдуманы слова: {fabricated}"
+
+
+# ------------------------------------------------- CC-27 Ф3: дата — не десятичная дробь
+
+def test_date_keeps_its_dots():
+    """«до 29.09.25г» — календарная запись, а не число.
+
+    Живой прогон CC-26: заголовок слайда 9 приехал как «29,09,25г», а кикер того же
+    слайда — как «29.09.25Г». Одна дата, два написания, и оба видит клиент.
+    """
+    assert nf.format_number_text("При условии заключения договора до 29.09.25г") == \
+        "При условии заключения договора до 29.09.25г"
+    assert nf.format_number_text("ПРИ УСЛОВИИ ЗАКЛЮЧЕНИЯ ДОГОВОРА ДО 29.09.25Г") == \
+        "ПРИ УСЛОВИИ ЗАКЛЮЧЕНИЯ ДОГОВОРА ДО 29.09.25Г"
+
+
+def test_both_writings_of_the_same_date_come_out_alike():
+    """Кикер и заголовок обязаны показать дату ОДИНАКОВО — иначе слайд спорит сам с собой."""
+    kicker = nf.format_number_text("ПРИ УСЛОВИИ ЗАКЛЮЧЕНИЯ ДОГОВОРА ДО 29.09.25Г")
+    heading = nf.format_number_text("При условии заключения договора до 29.09.25г")
+    assert kicker.lower().split("до ")[-1] == heading.lower().split("до ")[-1]
+
+
+def test_full_year_and_ranges_survive():
+    assert nf.format_number_text("с 01.02.2026 по 31.12.2026") == "с 01.02.2026 по 31.12.2026"
+    assert nf.format_number_text("29.09.25–15.10.25") == "29.09.25–15.10.25"
+
+
+def test_decimal_fraction_still_becomes_a_comma():
+    """Правило узкое: цифры вокруг точки — ещё не дата."""
+    assert nf.format_number_text("рост в 2.4 раза") == "рост в 2,4 раза"
+    assert nf.format_number_text("2.5% годовых") == "2,5% годовых"
+    # Три группы, но невозможные день и месяц — не календарь.
+    assert nf.format_number_text("10.20.30") == "10,20,30"
