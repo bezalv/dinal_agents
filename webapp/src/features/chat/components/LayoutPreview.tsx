@@ -33,9 +33,13 @@ export function buildConfirmRequest(
 }
 
 /**
- * Предпросмотр раскладки скринов (CC-06): «скрин → слайд · почему» + не размещённые.
- * MVP — структурные действия кнопками (переставить номер слайда, убрать, добавить
- * отложенный), НЕ визуальный редактор. Подтверждение уходит отдельным эндпоинтом.
+ * Предпросмотр раскладки картинок (CC-06): «файл → слайд · почему» + те, которым место
+ * не нашлось. MVP — структурные действия кнопками (переставить номер слайда, убрать,
+ * добавить отложенный), НЕ визуальный редактор. Подтверждение уходит отдельным эндпоинтом.
+ *
+ * Язык здесь про то, что сотрудник приложил: он присылает фотографии объекта не реже,
+ * чем скриншоты систем, и «раскладка скриншотов» про его снимки отеля не говорит ничего
+ * (CC-26).
  */
 export function LayoutPreview({
   preview,
@@ -73,10 +77,15 @@ export function LayoutPreview({
     onConfirm(preview.messageId, buildConfirmRequest(preview, slideEdits, removed))
   }
 
+  // Сколько всего слайдов — знаем по самому дальнему размещению. Без подсказки поле «→
+  // слайд» спрашивает число, диапазон которого сотруднику взять неоткуда.
+  const lastSlide = preview.placements.reduce((max, p) => Math.max(max, p.slide), 0)
+  const slideRange = lastSlide > 0 ? `1–${lastSlide}` : null
+
   return (
     <div className="border-b bg-muted/40 px-4 py-3" data-testid="layout-preview">
       <Typography variant="bodySm" className="font-medium">
-        Раскладка скриншотов — проверьте перед сборкой
+        Фото и скриншоты — проверьте перед сборкой
       </Typography>
 
       <ul className="mt-2 space-y-2">
@@ -93,6 +102,7 @@ export function LayoutPreview({
                 <Input
                   type="number"
                   min={1}
+                  {...(lastSlide > 0 ? { max: lastSlide } : {})}
                   defaultValue={placement.slide}
                   onChange={(event) => setSlide(placement.imageId!, event.target.value)}
                   className="h-7 w-20"
@@ -111,7 +121,9 @@ export function LayoutPreview({
       {preview.unplaced.length > 0 ? (
         <div className="mt-3">
           <Typography variant="bodySm" tone="muted">
-            Не размещены:
+            {slideRange
+              ? `Не нашлось места — укажите слайд (${slideRange}):`
+              : 'Не нашлось места — укажите слайд:'}
           </Typography>
           <ul className="mt-1 space-y-1">
             {preview.unplaced.map((item) => (
@@ -126,10 +138,11 @@ export function LayoutPreview({
                   <Input
                     type="number"
                     min={1}
-                    placeholder="—"
+                    {...(lastSlide > 0 ? { max: lastSlide } : {})}
+                    placeholder={slideRange ?? '—'}
                     onChange={(event) => setSlide(item.imageId, event.target.value)}
                     className="h-7 w-20"
-                    aria-label={`Слайд для ${item.filename}`}
+                    aria-label={`Слайд для ${item.filename}${slideRange ? ` (${slideRange})` : ''}`}
                     data-testid={`layout-assign-${item.imageId}`}
                   />
                 </span>

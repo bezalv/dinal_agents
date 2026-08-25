@@ -9,6 +9,7 @@ import { ChatSidebar } from './ChatSidebar'
 import { ChatThread } from './ChatThread'
 import { LayoutPreview } from './LayoutPreview'
 import { MessageComposer } from './MessageComposer'
+import { observeDelayMs, type ObserveAttempt, type ObservePlan } from '../reconnect'
 import { useChatApi } from '../use-chat-api'
 import { useChatStream } from '../use-chat-stream'
 import {
@@ -47,6 +48,11 @@ export function ChatPage() {
 
   const chatQuery = useChatQuery(api, activeChatId)
   const stream = useChatStream(api, activeChatId ?? '')
+  // Разбираем на части сразу: эффект переподписки ниже обязан зависеть от стабильного
+  // колбэка, а не от объекта `stream`, нового при каждом рендере. Пока зависимость была
+  // записана как `stream.observe`, правило exhaustive-deps требовало добавить `stream`
+  // целиком — а это ровно та поломка, от которой эффект и защищается.
+  const { isStreaming, observe } = stream
   const chat = chatQuery.data?.chat ?? null
   const messages = chat?.messages ?? []
   const activeAgentKind = agents.find((agent) => agent.slug === chat?.agentSlug)?.kind ?? 'chat'
@@ -54,18 +60,57 @@ export function ChatPage() {
   const bottomRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages.length, stream.isStreaming])
+  }, [messages.length, isStreaming])
 
   // Reconnect: if a job left an assistant message mid-run (e.g. after reload),
-  // observe it to completion. Guarded so we subscribe once per message.
-  const observedRef = useRef<string | null>(null)
+  // observe it to completion.
+  //
+  // Подписка возможна ПОВТОРНО на то же сообщение: поток рвётся по таймауту сервера
+  // каждые несколько минут, а сборка колоды идёт дольше. Паузу между попытками считает
+  // `observeDelayMs`, а сама попытка ставится таймером — чтобы пропущенная попытка была
+  // ОТЛОЖЕНА, а не потеряна. Зависимости здесь намеренно только примитив и стабильный
+  // колбэк: пока эффект держался на объекте `stream`, новом при каждом рендере, любая
+  // мемоизация возвращаемого значения хука молча выключила бы переподключение.
+  const runningMessageId =
+    messages.find((message) => message.role === 'assistant' && message.status === 'streaming')?.id ?? null
+
+  const attemptRef = useRef<ObserveAttempt | null>(null)
+  const plannedRef = useRef<ObservePlan | null>(null)
   useEffect(() => {
-    if (stream.isStreaming) return
-    const running = messages.find((message) => message.role === 'assistant' && message.status === 'streaming')
-    if (!running || observedRef.current === running.id) return
-    observedRef.current = running.id
-    void stream.observe(running.id)
-  }, [messages, stream])
+    // Пока идёт рефетч, `messages` — неустоявшийся кэш: сразу после отправки в нём
+    // висит оптимистичное сообщение с клиентским id, которого на сервере нет. Решать
+    // по нему — значит наблюдать за несуществующим прогоном (404) на каждой отправке.
+    if (isStreaming || chatQuery.isFetching || !runningMessageId) {
+      if (!runningMessageId) plannedRef.current = null
+      return
+    }
+    // Паузу назначаем ОДИН раз на попытку и потом только дожидаемся. Эффект
+    // перезапускается на каждом рефетче — в том числе по возврату фокуса в окно, — и
+    // пересчёт схлопнул бы выросшую паузу до минимума, едва с прошлой попытки набежит
+    // «здоровый» интервал. Тогда обещание «лежачий сервер не станет потоком запросов»
+    // держалось бы только на юнит-тесте чистой функции, но не в живом браузере.
+    const now = Date.now()
+    const planned = plannedRef.current
+    const plan: ObservePlan =
+      planned?.messageId === runningMessageId
+        ? planned
+        : {
+            messageId: runningMessageId,
+            plannedAt: now,
+            delayMs: observeDelayMs(attemptRef.current, runningMessageId, now),
+          }
+    plannedRef.current = plan
+
+    const timer = setTimeout(
+      () => {
+        plannedRef.current = null
+        attemptRef.current = { messageId: plan.messageId, startedAt: Date.now(), delayMs: plan.delayMs }
+        void observe(plan.messageId)
+      },
+      Math.max(0, plan.plannedAt + plan.delayMs - now),
+    )
+    return () => clearTimeout(timer)
+  }, [runningMessageId, isStreaming, chatQuery.isFetching, observe])
 
   // CC-06: job на паузе предпросмотра. Раскладка persisted — восстанавливаем её и после
   // обрыва вкладки, и после settle (optimistic id меняется на настоящий id сообщения).
@@ -142,7 +187,7 @@ export function ChatPage() {
             <LayoutPreview
               preview={stream.layoutPreview}
               onConfirm={(messageId, request) => void stream.confirmLayout(messageId, request)}
-              disabled={stream.isStreaming}
+              disabled={isStreaming}
             />
           ) : null}
 
@@ -162,8 +207,9 @@ export function ChatPage() {
                 <ChatThread
                   messages={messages}
                   onRetry={stream.retry}
-                  isStreaming={stream.isStreaming}
+                  isStreaming={isStreaming}
                   stage={stream.stage}
+                  isDeckChat={activeAgentKind === 'job'}
                 />
                 <div ref={bottomRef} />
               </>
@@ -174,7 +220,7 @@ export function ChatPage() {
             <MessageComposer
               onSend={stream.send}
               onUpload={(file) => api.uploadFile(file)}
-              disabled={stream.isStreaming || !chat}
+              disabled={isStreaming || !chat}
               allowAttachments={activeAgentKind === 'job'}
             />
           ) : null}

@@ -4,15 +4,64 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Typography } from '@/components/ui/typography'
 import { cn } from '@/lib/utils'
+import type { ChatStage } from '../use-chat-stream'
+
+/**
+ * Путь, который проходит материал сотрудника. Показываем его ЦЕЛИКОМ и отмечаем текущий
+ * шаг: сборка идёт минутами, и одна строка «Компоную» на пустом экране не отвечает на
+ * единственный вопрос человека — работает оно вообще или зависло (CC-26).
+ *
+ * Порядок здесь, а не на сервере: это представление. Сервер называет этапы (`label`),
+ * шкала лишь знает, в каком порядке они идут.
+ */
+const DECK_STAGES = ['extract', 'analyze', 'compose', 'render'] as const
+const DECK_STAGE_LABELS: Record<string, string> = {
+  extract: 'Читаю документ',
+  analyze: 'Смотрю фото',
+  compose: 'Продумываю структуру',
+  render: 'Собираю слайды',
+}
+
+function StageTrack({ stage }: { stage: ChatStage }) {
+  const current = DECK_STAGES.indexOf(stage.key as (typeof DECK_STAGES)[number])
+  // Этап не из колодного пути (обычный чат) — показываем как есть, шкале взяться неоткуда.
+  if (current < 0) {
+    return (
+      <Typography variant="bodySm" tone="muted">
+        {stage.label}
+      </Typography>
+    )
+  }
+  return (
+    <ol className="grid gap-1" data-testid="stage-track">
+      {DECK_STAGES.map((key, index) => (
+        <li key={key} data-testid={`stage-${key}`} data-state={
+          index < current ? 'done' : index === current ? 'current' : 'ahead'
+        }>
+          <Typography
+            variant={index === current ? 'bodySmMedium' : 'bodySm'}
+            tone={index === current ? 'default' : 'muted'}
+            className={cn(index > current && 'opacity-50')}
+          >
+            {index < current ? '✓ ' : index === current ? '→ ' : '· '}
+            {DECK_STAGE_LABELS[key] ?? key}
+          </Typography>
+        </li>
+      ))}
+    </ol>
+  )
+}
 
 type ChatThreadProps = {
   messages: ChatMessageDto[]
   onRetry: (messageId: string) => void
   isStreaming: boolean
-  stage: string | null
+  stage: ChatStage | null
+  /** Чат агента, который собирает колоду: повтор здесь стоит денег. */
+  isDeckChat: boolean
 }
 
-export function ChatThread({ messages, onRetry, isStreaming, stage }: ChatThreadProps) {
+export function ChatThread({ messages, onRetry, isStreaming, stage, isDeckChat }: ChatThreadProps) {
   if (messages.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center p-8">
@@ -32,6 +81,7 @@ export function ChatThread({ messages, onRetry, isStreaming, stage }: ChatThread
           onRetry={onRetry}
           isStreaming={isStreaming}
           stage={stage}
+          isDeckChat={isDeckChat}
         />
       ))}
     </div>
@@ -43,17 +93,20 @@ function MessageBubble({
   onRetry,
   isStreaming,
   stage,
+  isDeckChat,
 }: {
   message: ChatMessageDto
   onRetry: (messageId: string) => void
   isStreaming: boolean
-  stage: string | null
+  stage: ChatStage | null
+  isDeckChat: boolean
 }) {
   const isUser = message.role === 'user'
   const isWorking = message.role === 'assistant' && message.status === 'streaming' && message.content.length === 0
   const isFailed = message.status === 'failed'
   const artifacts = message.attachments.filter((attachment) => attachment.kind === 'artifact')
   const inputs = message.attachments.filter((attachment) => attachment.kind === 'input')
+
 
   return (
     <div
@@ -80,10 +133,10 @@ function MessageBubble({
         )}
 
         {isWorking ? (
-          <span className="flex items-center gap-2 text-muted-foreground">
-            <Spinner className="size-3" />
-            {stage ?? 'Печатает…'}
-          </span>
+          <div className="flex items-start gap-2 text-muted-foreground">
+            <Spinner className="mt-1 size-3 shrink-0" />
+            {stage ? <StageTrack stage={stage} /> : <span>Печатает…</span>}
+          </div>
         ) : (
           message.content.length > 0 && <span className="whitespace-pre-wrap">{message.content}</span>
         )}
@@ -97,6 +150,14 @@ function MessageBubble({
             <Typography variant="bodySm" tone="muted">
               {message.error ?? 'Не удалось получить ответ.'}
             </Typography>
+            {/* Повтор сборки — это заново оплаченная работа модели. Сотрудник вправе
+                знать это ДО нажатия: на живом прогоне (CC-26) неудачная сборка стоила
+                27 ₽, и кнопка предлагала повторить их молча. */}
+            {isDeckChat && (
+              <Typography variant="bodySm" tone="muted" data-testid="retry-cost-notice">
+                Повтор запустит сборку заново — она платная.
+              </Typography>
+            )}
             <Button
               type="button"
               size="sm"

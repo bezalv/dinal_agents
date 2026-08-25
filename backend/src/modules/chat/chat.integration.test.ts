@@ -6,6 +6,7 @@ import { createApp } from '../../app'
 import { createPrisma } from '../../db'
 import type { AppEnv } from '../../env'
 import type { DeckClient, LlmProvider } from './index'
+import { createPrismaChatRepository } from './infrastructure/chat-repository'
 import { createFakeDeckClient } from './infrastructure/deck-fake'
 import { createFakeLlmProvider } from './infrastructure/fake-provider'
 
@@ -357,6 +358,10 @@ maybeDescribe('chat API integration', () => {
     const afterFail = await (await app.request(`/api/chats/${chat.id}`, { headers: authHeaders(token) })).json()
     const failed = afterFail.chat.messages.find((message: { role: string }) => message.role === 'assistant')
     expect(failed.status).toBe('failed')
+    // Сотруднику — что случилось и что делают дальше; внутренности («KeyError: 'role'»,
+    // имена модулей, стектрейс) остаются в логе (CC-26 -> CC-27 Ф2).
+    expect(failed.error).toBe('Не получилось собрать презентацию, мы уже разбираемся.')
+    expect(failed.error).not.toContain('deck-service')
 
     const retry = parseSse(
       await (
@@ -564,6 +569,14 @@ maybeDescribe('chat API integration', () => {
     expect(artifact.downloadUrl.startsWith('http')).toBe(true)
     expect((await fetch(artifact.downloadUrl)).status).toBe(200)
 
+    // Расход СУММИРУЕТСЯ по этапам. Платных этапов два — планирование (0.21 у фейка) и
+    // сборка (0.05), — и завершение не должно затирать первый вторым. Раньше в базе
+    // оставался null при реально потраченных деньгах, и отчёт по расходам строить было
+    // не на чем.
+    expect(Number(finished.costRub)).toBeCloseTo(0.26, 5)
+    expect(finished.promptTokens).toBe(40)
+    expect(finished.completionTokens).toBe(80)
+
     // правка сотрудника легла в persisted-спеку: shot переехал на слайд 1
     const row = await prisma.message.findUniqueOrThrow({ where: { id: assistant.id } })
     const layout = row.pendingLayout as { spec: { slides: { blocks?: { type?: string; source?: string }[] }[] } }
@@ -576,6 +589,117 @@ maybeDescribe('chat API integration', () => {
       body: JSON.stringify({ confirm: true }),
     })
     expect(again.status).toBe(409)
+  })
+
+  test('колода, отбракованная по размеру, не уносит с собой оплаченный рендер', async () => {
+    // Между «deck-сервис вернул done» и «сообщение completed» есть работа, способная
+    // упасть: проверка размера, выгрузка в S3, вложение. Провал пишется через
+    // failAssistantMessage, который расход не сохраняет, — значит расход обязан быть
+    // записан раньше, иначе оплаченный рендер исчезает из отчёта.
+    const app = createApp({
+      env: { ...env, DECK_ARTIFACT_MAX_BYTES: 1 },
+      prisma,
+      chatProvider: createFakeLlmProvider(),
+      deckClient: createFakeDeckClient(),
+    })
+    const token = await register(app)
+    const { chat } = await (await createChat(app, token, 'presenter')).json()
+
+    const events = parseSse(
+      await (
+        await app.request(`/api/chats/${chat.id}/messages`, {
+          method: 'POST',
+          headers: authHeaders(token),
+          body: JSON.stringify({ content: 'текст материала' }),
+        })
+      ).text(),
+    )
+    expect(events.at(-1)?.type).toBe('error')
+
+    const assistant = await prisma.message.findFirstOrThrow({
+      where: { chatId: chat.id, role: 'assistant' },
+    })
+    expect(assistant.status).toBe('failed')
+    expect(Number(assistant.costRub)).toBeCloseTo(0.31, 5)
+    expect(assistant.promptTokens).toBe(40)
+  })
+
+  test('повтор после оплаченного плана копит расход, а не обнуляет его', async () => {
+    // Самый обидный сценарий отчёта: план отработал и деньги ушли, рендер упал,
+    // сотрудник нажал «Повторить». Если повтор чистит колонки, оплаченный план
+    // пропадает из отчёта — при том, что провайдеру за него уже заплачено.
+    const fake = createFakeDeckClient()
+    let renderAttempt = 0
+    const flakyRender: DeckClient = {
+      ...fake,
+      async *renderDeck(input) {
+        renderAttempt += 1
+        if (renderAttempt === 1) throw new Error('deck-service упал на рендере')
+        yield* fake.renderDeck(input)
+      },
+    }
+    const app = buildApp(undefined, flakyRender)
+    const token = await register(app)
+    const { chat, assistant } = await startPausedPresenterJob(app, token)
+
+    const confirmUrl = `/api/chats/${chat.id}/messages/${assistant.id}/confirm-layout`
+    const confirmBody = { method: 'POST', headers: authHeaders(token), body: JSON.stringify({ confirm: true }) }
+
+    const failedRender = parseSse(await (await app.request(confirmUrl, confirmBody)).text())
+    expect(failedRender.at(-1)?.type).toBe('error')
+
+    // Рендер провалился — но расход плана обязан остаться на сообщении.
+    const afterFail = await prisma.message.findUniqueOrThrow({ where: { id: assistant.id } })
+    expect(afterFail.status).toBe('failed')
+    expect(Number(afterFail.costRub)).toBeCloseTo(0.21, 5)
+
+    const retry = parseSse(
+      await (
+        await app.request(`/api/chats/${chat.id}/messages/${assistant.id}/retry`, {
+          method: 'POST',
+          headers: authHeaders(token),
+        })
+      ).text(),
+    )
+    // Фото есть — повтор идёт тем же двухфазным путём и снова встаёт на паузу.
+    expect(retry.some((event) => event.type === 'layout_preview')).toBe(true)
+
+    const afterSecondPlan = await prisma.message.findUniqueOrThrow({ where: { id: assistant.id } })
+    expect(afterSecondPlan.status).toBe('awaiting_layout')
+    // Планов оплачено два — значит и в отчёте их два, а не последний.
+    expect(Number(afterSecondPlan.costRub)).toBeCloseTo(0.42, 5)
+
+    const done = parseSse(await (await app.request(confirmUrl, confirmBody)).text())
+    expect(done.at(-1)?.type).toBe('done')
+
+    const finished = await prisma.message.findUniqueOrThrow({ where: { id: assistant.id } })
+    expect(finished.status).toBe('completed')
+    expect(Number(finished.costRub)).toBeCloseTo(0.47, 5) // 0.21 + 0.21 + 0.05
+    expect(finished.promptTokens).toBe(70) // 30 + 30 + 10
+    expect(finished.completionTokens).toBe(140) // 60 + 60 + 20
+  })
+
+  test('снятие паузы и повтор — захват прогона: выигрывает ровно один вызов', async () => {
+    // Накопление расхода верно только пока на сообщение приходится один пишущий прогон.
+    // Держат это не проверки в сервисе (они читают снимок и устаревают), а условие по
+    // статусу внутри самой записи: двойной клик или вторая вкладка иначе запустят два
+    // рендера — два артефакта и двойная стоимость.
+    //
+    // Проверяем контракт репозитория напрямую: настоящая гонка двух HTTP-запросов
+    // недетерминирована и в тесте переплетается не всегда, а гарантия нужна железная.
+    const app = buildApp()
+    const token = await register(app)
+    const { assistant } = await startPausedPresenterJob(app, token)
+    const repository = createPrismaChatRepository(prisma)
+
+    const layout = await repository.getPendingLayout(assistant.id)
+    expect(await repository.resumeAssistantFromLayout(assistant.id, layout)).not.toBeNull()
+    expect(await repository.resumeAssistantFromLayout(assistant.id, layout)).toBeNull()
+
+    // Тот же захват на повторе: два «Повторить» не запустят два прогона.
+    await repository.failAssistantMessage(assistant.id, { content: '', error: 'рендер упал' })
+    expect(await repository.restartAssistantMessage(assistant.id, 'model-x')).not.toBeNull()
+    expect(await repository.restartAssistantMessage(assistant.id, 'model-x')).toBeNull()
   })
 
   test('confirm-layout is owner-guarded and photo-less jobs skip the pause', async () => {

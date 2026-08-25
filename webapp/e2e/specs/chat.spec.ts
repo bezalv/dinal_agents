@@ -115,3 +115,41 @@ test('presenter with a screenshot pauses on layout preview; confirm builds the d
   expect(href).toBeTruthy()
   expect((await request.get(href as string)).status()).toBe(200)
 })
+
+// Пауза принадлежит своему чату. Раскладка живёт в состоянии хука, общего на все чаты,
+// поэтому без привязки к чату она рисуется над соседним — а кнопка «Подтвердить» уходит
+// на /api/chats/<открытый>/messages/<чужой> и приносит 404 вместо сборки.
+test('пауза предпросмотра не протекает в соседний чат и возвращается в свой', async ({ page }) => {
+  await register(page, uniqueEmail('layout-scope-e2e'))
+
+  await page.getByRole('link', { name: 'Chat' }).click()
+  await page.getByTestId('agent-select').selectOption('presenter')
+  await page.getByTestId('new-chat-button').click()
+
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  await page.getByTestId('composer-file-input').setInputFiles({
+    name: 'IMG_2026.png',
+    mimeType: 'image/png',
+    buffer: png,
+  })
+  await expect(page.getByTestId('composer-attachments')).toContainText('IMG_2026.png')
+  await page.getByTestId('composer-input').fill('Продающий текст с доказательством на 1 132 269 ₽.')
+  await page.getByTestId('composer-send').click()
+
+  await expect(page.getByTestId('layout-preview')).toBeVisible()
+
+  // Второй чат: раскладка первого сюда не относится и показываться не должна, а ввод
+  // обязан быть живым — сборка соседнего чата его не блокирует.
+  await page.getByTestId('new-chat-button').click()
+  await expect(page.getByTestId('layout-preview')).toHaveCount(0)
+  await expect(page.getByTestId('composer-input')).toBeEnabled()
+
+  // Возврат в свой чат: пауза на месте — её не стёрли, а только скрыли от чужого.
+  // Ищем по заголовку, а не по позиции: список отсортирован по времени изменения.
+  await page.getByTestId('chat-list-item').filter({ hasText: 'Продающий текст' }).click()
+  await expect(page.getByTestId('layout-preview')).toBeVisible()
+  await expect(page.getByTestId('layout-placement')).toContainText('IMG_2026.png')
+})

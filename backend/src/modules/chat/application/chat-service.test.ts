@@ -68,6 +68,20 @@ async function prepareChat(service: ChatService, userId: string, chatId: string,
   return prepared
 }
 
+/** Тот же закон, что в Prisma-адаптере: `null` — «этап не тратил», иначе прибавляем. */
+function addFakeUsage(
+  message: Pick<ChatMessageDto, 'promptTokens' | 'completionTokens' | 'costRub'>,
+  usage: { promptTokens: number | null; completionTokens: number | null; costRub: number | null } | undefined,
+) {
+  const add = (previous: number | null, next: number | null | undefined) =>
+    previous == null ? (next ?? null) : previous + (next ?? 0)
+  return {
+    promptTokens: add(message.promptTokens, usage?.promptTokens),
+    completionTokens: add(message.completionTokens, usage?.completionTokens),
+    costRub: add(message.costRub, usage?.costRub),
+  }
+}
+
 function createInMemoryRepository(): ChatRepository & { messages: ChatMessageDto[] } {
   const chats = new Map<string, { id: string; userId: string; agentSlug: string; title: string }>()
   const messages: ChatMessageDto[] = []
@@ -136,15 +150,23 @@ function createInMemoryRepository(): ChatRepository & { messages: ChatMessageDto
     async startAssistantMessage(input) {
       return newMessage({ chatId: input.chatId, role: 'assistant', status: 'streaming', model: input.model })
     },
+    // Фейк повторяет правила Prisma-адаптера: захват по статусу и НАКОПЛЕНИЕ расхода.
+    // Разойдись он с продом — юнит-тесты job-флоу считали бы деньги иначе, чем боевая
+    // база, и расхождение всплыло бы только в проде.
     async restartAssistantMessage(messageId, model) {
       const message = messages.find((m) => m.id === messageId)!
+      if (message.status !== 'failed') return null
       Object.assign(message, { status: 'streaming', content: '', error: null, model })
       return message
     },
     async completeAssistantMessage(messageId, update) {
       const message = messages.find((m) => m.id === messageId)!
-      Object.assign(message, { status: 'completed', ...update })
+      Object.assign(message, { status: 'completed', content: update.content, ...addFakeUsage(message, update) })
       return message
+    },
+    async addAssistantUsage(messageId, usage) {
+      const message = messages.find((m) => m.id === messageId)!
+      Object.assign(message, addFakeUsage(message, usage))
     },
     async failAssistantMessage(messageId, input) {
       const message = messages.find((m) => m.id === messageId)!
@@ -180,6 +202,7 @@ function createInMemoryRepository(): ChatRepository & { messages: ChatMessageDto
     },
     async resumeAssistantFromLayout(messageId, pendingLayout) {
       const message = messages.find((m) => m.id === messageId)!
+      if (message.status !== 'awaiting_layout') return null
       Object.assign(message, { status: 'streaming' })
       pendingLayouts.set(messageId, pendingLayout)
       return message

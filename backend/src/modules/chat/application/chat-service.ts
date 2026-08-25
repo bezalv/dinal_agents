@@ -25,11 +25,12 @@ import type {
   DeckPlanEvent,
   InputAttachmentInput,
   LlmProvider,
+  LlmUsage,
 } from './ports'
 
 const STREAM_INTERRUPTED_MESSAGE = 'Генерация прервана. Попробуйте повторить.'
 const PROVIDER_ERROR_MESSAGE = 'Не удалось получить ответ модели. Попробуйте повторить.'
-const DECK_ERROR_MESSAGE = 'Не удалось собрать презентацию. Попробуйте повторить.'
+const DECK_ERROR_MESSAGE = 'Не получилось собрать презентацию, мы уже разбираемся.'
 const PPTX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 const DOCUMENT_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -37,15 +38,33 @@ const DOCUMENT_TYPES = new Set([
 ])
 const PHOTO_TYPES = new Set(['image/jpeg', 'image/png'])
 
+// Что сотрудник видит вместо пустого экрана, пока идёт сборка. Названия — про то, что
+// происходит с ЕГО материалом, а не про внутренние шаги пайплайна: «Извлекаю текст» и
+// «Компоную» не говорят человеку ничего (CC-26: 82 секунды тишины на живом прогоне).
 const STAGE_LABELS: Record<string, string> = {
-  extract: 'Извлекаю текст',
-  analyze: 'Разбираю скриншоты',
-  compose: 'Компоную',
-  render: 'Собираю колоду',
-  finalize: 'Сохраняю колоду',
+  extract: 'Читаю документ',
+  analyze: 'Смотрю фото',
+  compose: 'Продумываю структуру',
+  render: 'Собираю слайды',
+  finalize: 'Сохраняю файл',
 }
 
 type DeckDoneEvent = Extract<DeckEvent, { type: 'done' }>
+
+/**
+ * Расход сообщения для события `done` — из записанной строки, а не из последнего этапа.
+ *
+ * Колонки накапливают все оплаченные этапы, поэтому дельта провайдера уже не равна
+ * итогу: у колоды этапов минимум два, а после «Повторить» к ним добавляются прошлые
+ * попытки. Один источник на оба места, где событие рождается.
+ */
+function messageUsage(message: ChatMessageDto): LlmUsage {
+  return {
+    promptTokens: message.promptTokens,
+    completionTokens: message.completionTokens,
+    costRub: message.costRub,
+  }
+}
 
 /** Input-фото сообщения: соответствие имени файла вложению + кэш vision-разбора. */
 type PhotoRef = {
@@ -162,15 +181,22 @@ export class ChatService {
     }
     const agent = this.requireAvailableAgent(chat.agentSlug)
 
+    // Проверка статуса выше сделана по прочитанному снимку чата; захват прогона решает
+    // сама запись (restartAssistantMessage). Проигравший гонку получает тот же отказ,
+    // что и при обычной попытке повторить неповторяемое сообщение.
+    const notRetryable = () => new ChatFailure('message_not_retryable', 'Это сообщение нельзя повторить.')
+
     if (agent.kind === 'job') {
       const userMessage = this.precedingUserMessage(chat.messages, index)
       const { deckInput, photoRefs } = await this.buildDeckInputForRetry(userId, chatId, userMessage)
-      await this.dependencies.repository.restartAssistantMessage(messageId, agent.model)
+      const restarted = await this.dependencies.repository.restartAssistantMessage(messageId, agent.model)
+      if (!restarted) throw notRetryable()
       return { kind: 'job', assistantMessageId: messageId, deckInput, ownerId: userId, photoRefs, notices: [] }
     }
 
     const history = this.historyForModel(chat.messages.slice(0, index))
     const restarted = await this.dependencies.repository.restartAssistantMessage(messageId, agent.model)
+    if (!restarted) throw notRetryable()
     return {
       kind: 'chat',
       assistantMessageId: restarted.id,
@@ -260,7 +286,9 @@ export class ChatService {
           completionTokens: chunk.usage.completionTokens,
           costRub: chunk.usage.costRub,
         })
-        yield { type: 'done', messageId: completed.id, usage: chunk.usage }
+        // Отдаём то же число, что легло в базу, а не дельту провайдера: колонки теперь
+        // НАКАПЛИВАЮТ, и повтор поверх частично оплаченной попытки их не обнуляет.
+        yield { type: 'done', messageId: completed.id, usage: messageUsage(completed) }
         return
       }
       const completed = await this.dependencies.repository.completeAssistantMessage(assistantMessageId, {
@@ -269,11 +297,7 @@ export class ChatService {
         completionTokens: null,
         costRub: null,
       })
-      yield {
-        type: 'done',
-        messageId: completed.id,
-        usage: { promptTokens: null, completionTokens: null, costRub: null },
-      }
+      yield { type: 'done', messageId: completed.id, usage: messageUsage(completed) }
     } catch (error) {
       const message = isAbortError(error, signal) ? STREAM_INTERRUPTED_MESSAGE : PROVIDER_ERROR_MESSAGE
       await this.dependencies.repository.failAssistantMessage(assistantMessageId, { content: accumulated, error: message })
@@ -354,6 +378,11 @@ export class ChatService {
       }
       if (!planned) throw new Error('deck-service не вернул раскладку')
 
+      // План оплачен — записываем расход прежде всего остального. Ниже идут сохранение
+      // vision-разборов и пауза, и любое их падение уходит в failAssistantMessage,
+      // который расход не пишет. Тот же порядок, что и в finalizeDeckDone.
+      await this.dependencies.repository.addAssistantUsage(assistantMessageId, planned.usage)
+
       // Кэш vision: сохраняем разборы только у вложений, где их ещё не было.
       const analysisEntries = photoRefs
         .filter((photo) => !photo.analysis && planned!.analyses[photo.filename])
@@ -414,7 +443,11 @@ export class ChatService {
     if (!layout) throw new ChatFailure('layout_not_pending', 'Раскладка не ждёт подтверждения.')
 
     const spec = applyLayoutEdits(layout.spec, request)
-    await this.dependencies.repository.resumeAssistantFromLayout(messageId, { ...layout, spec })
+    // Снятие паузы — оно же захват прогона: рендер запускает только тот запрос, который
+    // перевёл сообщение из awaiting_layout. Двойной клик или вторая вкладка получают
+    // тот же 409, что и подтверждение уже собранной колоды.
+    const resumed = await this.dependencies.repository.resumeAssistantFromLayout(messageId, { ...layout, spec })
+    if (!resumed) throw new ChatFailure('layout_not_pending', 'Раскладка не ждёт подтверждения.')
 
     this.dependencies.jobRegistry.start(messageId)
     void this.runRenderJob(messageId, userId, spec, layout)
@@ -459,6 +492,11 @@ export class ChatService {
   private async finalizeDeckDone(assistantMessageId: string, ownerId: string, done: DeckDoneEvent): Promise<void> {
     const registry = this.dependencies.jobRegistry
     const { deckClient, attachmentStorage } = this.requireDeck()
+    // Пришёл done — рендер уже оплачен. Всё, что ниже (проверка размера, выгрузка в
+    // S3, вложение), может упасть, а провал уходит в failAssistantMessage, который
+    // расход не пишет. Фиксируем здесь, иначе отбракованная колода уносит с собой
+    // потраченные деньги, и «Повторить» платит за них второй раз.
+    await this.dependencies.repository.addAssistantUsage(assistantMessageId, done.usage)
     if (done.byteSize > this.dependencies.artifactMaxBytes) {
       throw new Error('Готовая презентация превышает допустимый размер.')
     }
@@ -484,11 +522,12 @@ export class ChatService {
       byteSize: done.byteSize,
       storageKey,
     })
-    await this.dependencies.repository.completeAssistantMessage(assistantMessageId, {
+    const completed = await this.dependencies.repository.completeAssistantMessage(assistantMessageId, {
       content: `Готово: ${done.slides} слайд(ов).`,
-      promptTokens: done.usage.promptTokens,
-      completionTokens: done.usage.completionTokens,
-      costRub: done.usage.costRub,
+      // Расход рендера уже записан выше; здесь остаются только текст и статус.
+      promptTokens: null,
+      completionTokens: null,
+      costRub: null,
     })
 
     const artifact = message.attachments.find((attachment) => attachment.kind === 'artifact')
@@ -496,7 +535,11 @@ export class ChatService {
       const downloadUrl = await attachmentStorage.presignDownload(storageKey)
       registry.publish(assistantMessageId, { type: 'artifact', attachment: { ...artifact, downloadUrl }, downloadUrl })
     }
-    registry.publish(assistantMessageId, { type: 'done', messageId: assistantMessageId, usage: done.usage })
+    registry.publish(assistantMessageId, {
+      type: 'done',
+      messageId: assistantMessageId,
+      usage: messageUsage(completed),
+    })
   }
 
   private classifyAttachments(userId: string, attachments: SendMessageAttachment[]) {
@@ -632,8 +675,12 @@ function stageLabel(stage: string): string {
 }
 
 function jobErrorMessage(error: unknown): string {
+  // `ChatFailure` — это то, что мы сами сформулировали для человека («файл не читается»),
+  // такое показываем как есть. Всё остальное — внутренности: сотруднику приезжало
+  // «(KeyError: 'role')», которое ему нечего с этим делать (CC-26). Причина уходит в лог,
+  // где её ищет тот, кто разбирается.
   if (error instanceof ChatFailure) return error.message
-  if (error instanceof Error && error.message) return `${DECK_ERROR_MESSAGE} (${error.message})`
+  if (error instanceof Error && error.message) console.error('[deck] сборка упала:', error)
   return DECK_ERROR_MESSAGE
 }
 
