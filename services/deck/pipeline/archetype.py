@@ -32,7 +32,7 @@ from engine.layout import (
     ARCHETYPE_FALLBACK, ARCHETYPE_SLOTS, SPLIT_RATIOS, image_aspect, kpi_role,
     layout_issues, resolve_layout, resolve_zones,
 )
-from engine.render import validate_slide
+from engine.measure import validate_slide
 
 # Сколько слайдов подряд один архетип — ещё ритм, а не монотонность. Три одинаковых
 # подряд читаются как раздел («серия шагов»), четвёртый — как отсутствие вёрстки.

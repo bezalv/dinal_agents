@@ -12,7 +12,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from engine import layout, render as render_mod  # noqa: E402
+from engine import layout, measure as render_mod  # noqa: E402
 from engine.brand import CHROME_RECTS, MARGIN, SLIDE_H, SLIDE_W  # noqa: E402
 
 SCHEMA = json.loads((_ROOT / "schema" / "spec.schema.json").read_text(encoding="utf-8"))

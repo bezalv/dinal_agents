@@ -21,7 +21,7 @@ import copy
 
 from engine.brand import DOMINANCE_REQUIRED_ABOVE, TYPE, CompositionError
 from engine.layout import ARCHETYPE_FALLBACK, ARCHETYPE_SLOTS
-from engine.render import slide_sizes, validate_slide
+from engine.measure import slide_sizes, validate_slide
 
 
 # Порядок ролей заголовка от крупного к мелкому — для понижения.

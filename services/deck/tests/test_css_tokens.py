@@ -18,7 +18,7 @@ from engine import brand, layout  # noqa: E402
 from engine.brand import TYPE  # noqa: E402
 from engine.contract import color_roles, type_roles  # noqa: E402
 from engine.css import CSS_WEIGHT, _FACE_FILES, stylesheet, tokens  # noqa: E402
-from engine.render import resolve_color  # noqa: E402
+from engine.measure import resolve_color  # noqa: E402
 
 
 def _root():

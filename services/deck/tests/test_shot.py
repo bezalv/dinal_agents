@@ -13,7 +13,8 @@ from pptx import Presentation
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from engine import render as render_mod  # noqa: E402
+from engine import measure as render_mod  # noqa: E402
+from pipeline.webbuild import render_deck  # noqa: E402
 from engine.brand import CompositionError  # noqa: E402
 from pipeline.verbatim import collect_author_text  # noqa: E402
 
@@ -33,7 +34,7 @@ def test_shot_in_flow_renders_and_passes_checks(tmp_path):
          "height": 300, "span": 8},
     )]}
     out = tmp_path / "shot.pptx"
-    result = render_mod.render(spec, out, photos_dir=_PHOTOS)
+    result = render_deck(spec, out, photos_dir=_PHOTOS)
     assert out.is_file()
     assert result["missing_photos"] == []
     assert len(Presentation(str(out)).slides) == 1
@@ -44,7 +45,7 @@ def test_shot_minimal_without_caption_renders(tmp_path):
         {"type": "heading", "role": "h2", "text": "Скрин", "gap": 24},
         {"type": "shot", "source": "demo.jpg", "height": 280, "span": 7},
     )]}
-    result = render_mod.render(spec, tmp_path / "s.pptx", photos_dir=_PHOTOS)
+    result = render_deck(spec, tmp_path / "s.pptx", photos_dir=_PHOTOS)
     assert result["missing_photos"] == []
 
 
@@ -74,7 +75,7 @@ def test_missing_screenshot_reported_not_fatal(tmp_path):
         {"type": "heading", "role": "h2", "text": "Скрин", "gap": 24},
         {"type": "shot", "source": "IMG_2026.png", "height": 280, "span": 7},
     )]}
-    result = render_mod.render(spec, tmp_path / "m.pptx", photos_dir=_PHOTOS)
+    result = render_deck(spec, tmp_path / "m.pptx", photos_dir=_PHOTOS)
     assert result["missing_photos"] == ["IMG_2026.png"], "битый источник — в missing, не краш"
 
 
@@ -127,7 +128,7 @@ def test_valid_layout_with_shot_still_passes_full_deck(tmp_path):
              "height": 300, "span": 8},
         ),
     ]}
-    result = render_mod.render(spec, tmp_path / "deck.pptx", photos_dir=_PHOTOS)
+    result = render_deck(spec, tmp_path / "deck.pptx", photos_dir=_PHOTOS)
     assert result["slides"] == 2
 
 

@@ -38,7 +38,7 @@ from engine.brand import (
     SLIDE_H, SLIDE_W, TYPE, text_line_width, weighted_union_area,
 )
 from engine.layout import ARCHETYPE_SLOTS, broken_words, decor_items, work_rect
-from engine.render import role_enums, slide_canvas, validate_slide
+from engine.measure import role_enums, slide_canvas, validate_slide
 from pipeline.archetype import Shape, apply_archetype, candidates_for
 
 # --------------------------------------------------------------- пространство вариантов
@@ -148,6 +148,16 @@ WEIGHTS = {
     # Заполнение: и перегруз, и пустота одинаково плохи. Ещё ниже — это вопрос вкуса,
     # тогда как иерархия вопрос понимания.
     "fill": 0.6,
+    # ПОДАЧА МЕДИА (CC-29). Роль скриншота движок уже назначает (улика или витрина,
+    # CC-25), но оценка об этом не знала — и витрина раз за разом уезжала в боковую
+    # полоску: замер показал 13% рабочего поля при оценке 0.985 против 43% при 0.935.
+    # Вес на уровне баланса: подача важнее композиционной симметрии, но иерархию
+    # перебить не может.
+    "media": 0.8,
+    # ДЕКОР АРХЕТИПА (CC-29). Бледная цифра-подложка раздела — часть языка колоды с
+    # CC-12, но для оценки её не существовало, и кандидат без неё выигрывал у кандидата
+    # с ней. Вес намеренно мал: это преимущество ПРИ ПРОЧИХ РАВНЫХ, а не аргумент.
+    "decor": 0.3,
 }
 
 # Коридоры слагаемых: (нет смысла / оптимум / перебор). Каждое слагаемое — непрерывная
@@ -167,6 +177,27 @@ EVIDENCE_RANGE = (1.0, 2.5, 5.5, 9.0)
 # Заполненность. Верх — от MIN_AIR (воздуха не меньше 45%). Оптимум взят по слайдам,
 # которые человек принимал: ниже 22% критик звал `empty`, у принятых выходило около трети.
 FILL_RANGE = (0.06, 0.26, 0.42, 1.0 - MIN_AIR)
+
+# Подача ВИТРИНЫ: какую долю рабочего поля занимает нарисованный скриншот. Границы взяты
+# замером живых кандидатов колоды sell (CC-29), а не на глаз:
+#
+#   боковая полоска  11–20% — та самая «марка на конверте», из-за которой всё затевалось
+#   широкая подача   30–51% — board и flow, которые человек принимал глазами
+#
+# Плато начинается там, где кончаются боковые варианты, и тянется до половины поля:
+# выше начинается слайд, на котором кроме экрана уже ничего не помещается.
+#
+# Мерим ПЛОЩАДЬ, а не ширину, и это принципиально: портретный скриншот в боковой зоне
+# занимает высокую узкую полосу и набирает ту же площадь, что панорама во всю ширину.
+# «Шире — лучше» душило бы законную боковую подачу вертикального экрана; «больше площадь»
+# само учитывает пропорцию, потому что зона и картинка соотносятся формой.
+MEDIA_RANGE = (0.06, 0.28, 0.55, 0.80)
+
+# Декор архетипа: приём применён или нет. Не колокол — да/нет, поэтому просто две
+# величины. Кандидат без приёма не наказывается в ноль: `full-number` без бледной цифры
+# — законный слайд, просто менее фирменный.
+DECOR_WITH = 1.0
+DECOR_WITHOUT = 0.45
 
 # Пол читаемости: мельче `small` в колоде не появляется ничего, кроме служебных подписей.
 # Это вопрос да/нет, а не степени, поэтому живёт в отбраковке (`_readable`), а не в сумме:
@@ -221,15 +252,128 @@ def _evidence_part(slide, sizes):
     return _bell(evidence / head_size, *EVIDENCE_RANGE)
 
 
-def _fill_part(boxes):
+def _media_part(canvas):
+    """Подача ВИТРИНЫ: какую долю рабочего поля занял нарисованный скриншот.
+
+    Возвращает None в двух случаях, и оба намеренные:
+
+    - медиа на слайде нет — оценивать нечего;
+    - скриншот объявлен УЛИКОЙ. Улика доказывает сказанное рядом число, и скромная
+      подача для неё норма (CC-25). Слагаемое, требующее от улики масштаба, гнало бы
+      её в витрины — то есть ломало бы решение формы, а не поддерживало его.
+
+    Считается по НАРИСОВАННОЙ картинке (`drawn`), а не по слоту: слот бывает шире
+    картинки, и мерить его значит хвалить пустые поля вокруг экрана.
+    """
+    geometry = getattr(canvas, "geometry", None)
+    if not geometry:
+        return None                      # старый путь снимков не отдаёт — слагаемое молчит
+    wx, wy, ww, wh = work_rect()
+    work_area = ww * wh
+    for node in geometry.get("nodes", []):
+        if node.get("kind") != "image" or node.get("layer") != "content":
+            continue
+        if node.get("shot_role") != "showcase":
+            return None                  # улика: подачу не оцениваем
+        drawn = node.get("drawn") or node["rect"]
+        return _bell(drawn["w"] * drawn["h"] / work_area, *MEDIA_RANGE)
+    return None
+
+
+def _decor_part(slide):
+    """Приём архетипа применён или нет — для слайдов, где он вообще возможен.
+
+    Сегодня это бледная цифра-подложка раздела (`backdrop-number`). Для остальных
+    слайдов слагаемое не участвует: колоде незачем получать одинаковый штраф за приём,
+    который к ней неприменим.
+    """
+    if not _section_number(slide):
+        return None
+    return DECOR_WITH if (slide.get("params") or {}).get("glyph") else DECOR_WITHOUT
+
+
+def _section_number(slide):
+    """Номер раздела слайда («01») или None. Тот же разбор, что у движка."""
+    from engine.layout import nav_number_of
+    for block in slide.get("blocks", []):
+        if block.get("type") in ("heading", "number"):
+            number = nav_number_of(block.get("text") or "")
+            if number:
+                return number
+    return None
+
+
+def _fill_part(boxes, decor_mass=0.0):
     """Заполненность слайда: и стена текста, и пустыня одинаково плохи.
 
     Считается ТОЙ ЖЕ функцией, которой движок меряет воздух (`weighted_union_area`):
     простая сумма площадей завышает занятость на пересечениях и по-разному весит текст и
     картинки — и тогда оценка и проверка расходятся. Титул с крупным заголовком получал
     у неё fill = 0 (мнимое переполнение) и проигрывал мелкому, хотя воздуха на нём вдоволь.
+
+    `decor_mass` — масса декоративного слоя, взвешенная по контрасту к фону (CC-29).
+    Без неё раздел с бледной цифрой-подложкой считался ПУСТЫМ на 58% и проигрывал по
+    заполненности голому варианту с крупным заголовком: приём, которым слайд и держится,
+    для оценки не существовал. Декор не приравнивается к содержанию — он входит ровно
+    настолько, насколько виден глазу.
     """
-    return _bell(weighted_union_area(boxes) / (SLIDE_W * SLIDE_H), *FILL_RANGE)
+    return _bell(weighted_union_area(boxes) / (SLIDE_W * SLIDE_H) + decor_mass, *FILL_RANGE)
+
+
+# Насколько виден декор ГЛАЗУ, даже когда он почти не весит по контрасту.
+#
+# Мера воздуха (`contrast_weight`) отвечает на вопрос «не душит ли элемент слайд», и для
+# бледной цифры-подложки честно даёт 0.02: воздуха она не съедает. Но оценка спрашивает
+# другое — «не пуст ли слайд», и для этого вопроса цифра во весь холст пустотой не
+# является. Отсюда пол видимости: декор входит в заполненность минимум на четверть своей
+# площади, а тяжёлый (тёмная плита) — по своему контрасту, как и раньше.
+DECOR_VISIBLE_FLOOR = 0.25
+
+
+def _decor_mass(canvas):
+    """Доля холста, занятая декоративным слоем, взвешенная по видимости."""
+    geometry = getattr(canvas, "geometry", None)
+    if not geometry:
+        return 0.0
+    from engine.brand import contrast_weight
+    bg = _surface_color(geometry)
+    total = 0.0
+    for node in geometry.get("nodes", []):
+        if node.get("layer") != "backdrop":
+            continue
+        rect = node.get("drawn") or node["rect"]
+        colour = _node_colour(node)
+        fill, back = _rgb(colour), _rgb(bg)
+        weight = contrast_weight(fill, back) if fill and back else DECOR_VISIBLE_FLOOR
+        total += rect["w"] * rect["h"] * max(weight, DECOR_VISIBLE_FLOOR)
+    return total / (SLIDE_W * SLIDE_H)
+
+
+def _rgb(hex_value):
+    """«RRGGBB» -> (r, g, b). Снимок отдаёт цвета строкой, движок меряет их числами."""
+    value = (hex_value or "").lstrip("#")
+    if len(value) != 6:
+        return None
+    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _surface_color(geometry):
+    """Цвет самого слайда — фон, относительно которого меряется контраст декора."""
+    for node in geometry.get("nodes", []):
+        if node.get("layer") == "surface" and node.get("fill"):
+            return node["fill"]["hex"]
+    return None
+
+
+def _node_colour(node):
+    """Цвет узла: заливка фигуры или цвет первой надписи. У картинок цвета нет —
+    считаем их полной массой, как и делает движок с фотографией."""
+    if node.get("fill"):
+        return node["fill"]["hex"]
+    runs = node.get("runs") or []
+    if runs:
+        return runs[0].get("color")
+    return None
 
 
 def _balance_part(boxes):
@@ -513,7 +657,9 @@ def _score_canvas(slide, canvas):
         "dominance": _dominance_part(sizes),
         "evidence": _evidence_part(slide, sizes),
         "balance": _balance_part(boxes),
-        "fill": _fill_part(boxes),
+        "fill": _fill_part(boxes, _decor_mass(canvas)),
+        "media": _media_part(canvas),
+        "decor": _decor_part(slide),
     }
     # Неприменимое слагаемое (None) не участвует, а сумма нормируется на вес активных:
     # иначе слайд без доказательства получал бы за него полный балл ни за что, и оценки

@@ -1,15 +1,24 @@
 """
-ДИНАЛ · рендерер: спека блоков -> .pptx через движок дизайн-кода.
+ДИНАЛ · замерное ядро: во что превращается спека и помещается ли она в дизайн-код.
 
-Никакого клонирования шаблона. Каждый слайд рисуется с нуля из примитивов `brand.py`,
-а дизайн-код гарантируют проверки Canvas (роняют сборку с внятной ошибкой). Композитор
-(LLM) даёт только СЕМАНТИКУ: тип блока, роль типошкалы, цветовую роль, место на сетке
-и ДОСЛОВНЫЙ текст. Величины (RGB, кегли, интервалы, координаты) — здесь, в коде.
+Колоду теперь собирает браузер (`pipeline/webbuild` -> `engine/html` -> `engine/webrender`),
+и сборка .pptx отсюда удалена вместе со старым путём (CC-27 Ф1). Осталось то, ради чего
+модуль пережил переезд: МОДЕЛЬ ГЕОМЕТРИИ на CPU. Ею пользуются шаги подготовки спеки,
+которые обязаны быть быстрыми и работать до всякого браузера:
 
-Вход валидируется JSON-схемой (schema/spec.schema.json) ДО отрисовки — движок не должен
-гадать по кривой спеке. Вертикаль — поток + gap с двухпроходной укладкой под `anchor`
-(top / center): сначала мерим суммарную высоту блоков, потом вычисляем стартовый y.
-Картинки на вылет (bleed / region right|full) размещаются ВНЕ потока.
+  - `slide_sizes`   — какие кегли получаются на слайде; по ним форма выбирает ступени;
+  - `validate_slide`— лёг ли слайд в дизайн-код; по этому подбираются архетипы;
+  - `validate_spec` — схема спеки;
+  - `resolve_color` — цвет роли на фоне; его же читают CSS-токены нового пути;
+  - `deck_warnings` — мягкие дек-уровневые сигналы методологии.
+
+Замер выполняется отрисовкой слайда в ОДНОРАЗОВУЮ презентацию: примитивы `brand.py`
+одновременно рисуют и учитывают нарисованное в `Canvas`, а он умеет себя проверить.
+Файл никуда не сохраняется — наружу уходят только размеры и претензии.
+
+Величины (RGB, кегли, интервалы, координаты) — здесь и в `brand.py`/`layout.py`, а не в
+спеке: композитор (LLM) даёт только СЕМАНТИКУ — тип блока, цветовую роль, место на сетке
+и ДОСЛОВНЫЙ текст. Ступени кегля назначает форма движка.
 """
 import json
 from collections import Counter
@@ -21,7 +30,7 @@ from pptx.enum.text import PP_ALIGN
 
 from .brand import (
     ACCENT_FACE, CHALK, CHALK_LINE, CHARCOAL, COLUMNS, CompositionError, GREEN_DARK,
-    LEGACY_LOGO_H, LINE_BASE, MARGIN, PATTERN, PATTERN_ON_DARK, SALAT, SLIDE_H, SLIDE_W,
+    LINE_BASE, MEASURE_LOGO_H, MARGIN, PATTERN, PATTERN_ON_DARK, SALAT, SLIDE_H, SLIDE_W,
     TEXT_BODY_ON_DARK, TEXT_BODY_ON_LIGHT, TEXT_MUTED_ON_DARK, TEXT_MUTED_ON_LIGHT,
     TYPE, WHITE, Canvas, accent_segments, background, col, contrast_weight, glyph_text,
     image_contain, measure, measure_rich, px, rect, shadow, slide_number, text_block,
@@ -481,7 +490,8 @@ def _render_slide(prs, slide_spec, index, total, photos_dir, missing, check=True
     # 3) логотип на первом и последнем слайде (как в прототипе), затем номер слайда
     if index == 1 or index == total:
         variant = "white" if _is_dark(bg) else "color"
-        c.logo(MARGIN, SLIDE_H - MARGIN - LEGACY_LOGO_H, height=LEGACY_LOGO_H, variant=variant)
+        c.logo(MARGIN, SLIDE_H - MARGIN - MEASURE_LOGO_H, height=MEASURE_LOGO_H,
+               variant=variant)
     slide_number(slide, index, total, dark=_is_dark(bg))
 
     # 4) движок проверяет себя — нарушение дизайн-кода роняет сборку с внятной ошибкой
@@ -648,28 +658,3 @@ def deck_warnings(spec):
         for issue in layout_issues(s, index=idx, total=len(slides)):
             warnings.append(f"Слайд {idx}: {issue}")
     return warnings
-
-
-def render(spec, out_path, photos_dir=None):
-    """Спека блоков -> .pptx. Возвращает {slides, missing_photos, warnings}.
-
-    Любое нарушение дизайн-кода на слайде роняет сборку `CompositionError` с указанием
-    правила и величины нарушения — это сигнал композитору переразложить контент.
-    `warnings` — мягкие дек-уровневые сигналы методологии (CC-07), сборку НЕ валят.
-    """
-    validate_spec(spec)
-    photos_dir = photos_dir or "."
-    set_photos_dir(photos_dir)
-    missing: list[str] = []
-
-    prs = Presentation()
-    prs.slide_width, prs.slide_height = px(SLIDE_W), px(SLIDE_H)
-
-    slides = spec["slides"]
-    total = len(slides)
-    for i, slide_spec in enumerate(slides, 1):
-        _render_slide(prs, slide_spec, i, total, photos_dir, missing)
-
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    prs.save(str(out_path))
-    return {"slides": total, "missing_photos": missing, "warnings": deck_warnings(spec)}

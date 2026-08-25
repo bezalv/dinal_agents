@@ -40,8 +40,9 @@ MAX_ARCHETYPE_RUN = 3      # столько одинаковых расклад�
 REPEAT_PENALTY = 0.08      # штраф кандидату, повторяющему архетип двух предыдущих слайдов
 
 
-def _page(slides, photos_dir, as_position=None):
-    return deck_html({'slides': slides}, photos_dir=photos_dir, as_position=as_position)
+def _page(slides, photos_dir, as_position=None, missing=None):
+    return deck_html({'slides': slides}, photos_dir=photos_dir, as_position=as_position,
+                     missing=missing)
 
 
 def _keep_motif(base, variant, index, total):
@@ -209,7 +210,10 @@ def fit_number_steps(cap, slides, photos_dir):
     """
     changed = False
     for _ in range(len(NUMBER_STEPS)):
-        cap.open(_page(slides, photos_dir), base_dir=photos_dir)
+        # Недостающие фото собираем на ФИНАЛЬНОЙ странице: на страницах-кандидатах один
+        # и тот же файл считался бы потерянным столько раз, сколько вариантов перебрано.
+        missing = []
+        cap.open(_page(slides, photos_dir, missing=missing), base_dir=photos_dir)
         wide = cap.evaluate('''() => {
           const out = []
           document.querySelectorAll('.slide').forEach((slide, i) => {
@@ -248,7 +252,10 @@ def fit_kpi_steps(cap, slides, photos_dir):
 
     changed = False
     for _ in range(len(KPI_ROLES)):
-        cap.open(_page(slides, photos_dir), base_dir=photos_dir)
+        # Недостающие фото собираем на ФИНАЛЬНОЙ странице: на страницах-кандидатах один
+        # и тот же файл считался бы потерянным столько раз, сколько вариантов перебрано.
+        missing = []
+        cap.open(_page(slides, photos_dir, missing=missing), base_dir=photos_dir)
         overflowing = cap.evaluate('''() => {
           const out = []
           document.querySelectorAll('.slide').forEach((slide, i) => {
@@ -437,7 +444,10 @@ def render_deck(spec, out_pptx, photos_dir='.', choose=True, exact_faces=False,
         fit_number_steps(cap, slides, photos_dir)
         slides = _tuned_rhythm(cap, slides, photos_dir, total)
 
-        cap.open(_page(slides, photos_dir), base_dir=photos_dir)
+        # Недостающие фото собираем на ФИНАЛЬНОЙ странице: на страницах-кандидатах один
+        # и тот же файл считался бы потерянным столько раз, сколько вариантов перебрано.
+        missing = []
+        cap.open(_page(slides, photos_dir, missing=missing), base_dir=photos_dir)
         geometries = cap.deck_geometry()
         for i, geometry in enumerate(geometries, 1):
             snapshot = Snapshot(geometry, i, total, _expected_blocks(slides[i - 1]))
@@ -459,4 +469,7 @@ def render_deck(spec, out_pptx, photos_dir='.', choose=True, exact_faces=False,
     report['objects'] = build_pptx(geometries, out_pptx, photos_dir=photos_dir,
                                    exact_faces=exact_faces)
     report['spec'] = {'slides': slides}
+    # Дедупликация: один файл может стоять на нескольких слайдах, а сотруднику важно имя,
+    # которое не нашлось, а не сколько раз оно не нашлось.
+    report['missing_photos'] = sorted(set(missing))
     return report

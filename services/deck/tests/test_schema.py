@@ -12,7 +12,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from engine import render as render_mod  # noqa: E402
+from engine import measure as render_mod  # noqa: E402
 
 
 def _spec_with(block):

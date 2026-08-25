@@ -12,18 +12,19 @@
 import json
 from pathlib import Path
 
-from engine.brand import CompositionError
-from engine.render import render, validate_slide, validate_spec
+from engine.measure import deck_warnings, validate_spec
 
 from .archetype import assign_archetypes
 from .form import apply_form
 from .compose import compose, plan_outline, recompose_slide
-from .numfmt import format_numbers_in_slides, format_numbers_in_spec
+from .numfmt import format_numbers_in_spec
 from .repair import RepairFailed, repair_slide
+from .webbuild import render_deck
 
-# Лимит ДОРОГИХ LLM-пересборок на ОДИН слайд перед детерминированным ремонтом (CC-08).
-# Ремонт — надёжный бесплатный бэкап, поэтому 3 платные попытки избыточны: 2 «умных» захода
-# LLM, дальше чинит движок. Урезано с 3 после стоимостной регрессии (recompose жёг токены).
+# Сколько РАУНДОВ пересборки колода переживает, прежде чем сборка признаётся неудачной.
+# Раунд = подготовка + сборка в браузере + правка непоместившихся. Два — потому что
+# бесплатные ходы (перебор раскладок, ремонт) отрабатывают внутри каждого раунда, и до
+# третьего захода к модели доходит только то, что не лечится в принципе.
 PER_SLIDE_ATTEMPTS = 2
 
 
@@ -78,6 +79,23 @@ def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyse
     return spec
 
 
+# Пометки, которые движок ставит себе сам во время сборки. Спека композитора их не
+# содержит, схема о них не знает, и на повторном проходе они пересчитываются.
+ENGINE_MARKS = ("_notch", "_spread", "_kpi_role")
+
+
+def drop_engine_marks(spec):
+    """Снять служебные пометки прошлой сборки со слайдов и блоков (спека не мутируется)."""
+    out = json.loads(json.dumps(spec))
+    for slide in out.get("slides", []):
+        for mark in ENGINE_MARKS:
+            slide.pop(mark, None)
+        for block in slide.get("blocks", []):
+            for mark in ENGINE_MARKS:
+                block.pop(mark, None)
+    return out
+
+
 def prepare_spec(spec, photos_dir=None, debug_dir=None):
     """Сырая спека композитора -> спека, готовая к рендеру: числа, форма, архетипы.
 
@@ -89,6 +107,13 @@ def prepare_spec(spec, photos_dir=None, debug_dir=None):
 
     Шаги идемпотентны — повторный вызов на уже подготовленной спеке ничего не меняет.
     """
+    # Служебные пометки прошлой сборки снимаем первыми. Их ставит сам движок по замеру
+    # (выемка под знак, растянутая зона, ступень KPI), и на новом проходе они обязаны
+    # вычислиться заново: колода могла стать длиннее, а скрин — переехать. Заодно это
+    # снимает вопрос «спека после сборки не проходит схему входа» — служебных полей
+    # схема не знает и знать не должна.
+    spec = drop_engine_marks(spec)
+
     # Типографика чисел (CC-07) ДО валидации/рендера: движковые чеки видят финальный текст
     # и его ширину. Цифры вне сверки дословности — страж не задет (см. numfmt / test_numfmt).
     spec = format_numbers_in_spec(spec)
@@ -114,83 +139,93 @@ def prepare_spec(spec, photos_dir=None, debug_dir=None):
 
 def finish_deck(spec, mode, out_pptx, photos_dir, usage,
                 per_slide_attempts=PER_SLIDE_ATTEMPTS, debug_dir=None):
-    """Спека -> послайдовая проверка/пересборка/ремонт -> .pptx.
+    """Спека -> сборка в браузере -> пересборка непоместившихся слайдов -> .pptx.
 
-    Общий хвост build_deck и `/render` (CC-06: рендер подтверждённой спеки без compose).
-    Кидает DeckBuildError, если слайд не лёг за `per_slide_attempts` LLM-попыток И
-    детерминированный ремонт (CC-08) не помог.
+    Общий хвост build_deck и `/render`. Раунд выглядит так: колода проходит подготовку
+    (числа -> форма -> архетипы), собирается HTML-путём с перебором раскладок, и движок
+    докладывает, какие слайды не легли. Непоместившиеся уходят на пересборку к модели В
+    ИЗОЛЯЦИИ, вклеиваются на своё место — и следующий раунд начинается с подготовки, то
+    есть вернувшийся слайд проходит форму НАРАВНЕ с остальными (CC-27 Ф0: раньше он её
+    миновал, приезжал без ступеней кегля и ронял всю сборку KeyError'ом после оплаченного
+    планирования).
+
+    Бесплатное идёт первым (CC-13 Ф0) и в два хода: перебор раскладок внутри сборки —
+    измеренный браузером — и детерминированный ремонт, который умеет то, чего перебор не
+    умеет: разбить перегруженный слайд надвое. До модели доходит лишь то, что не взяли оба.
+
+    Кидает DeckBuildError, если слайд не лёг за `per_slide_attempts` раундов пересборки.
     """
+    spec = drop_engine_marks(spec)   # спека могла прийти после прошлой сборки
+    validate_spec(spec)              # схема входа — один раз, до всякой сборки
     slides = list(spec["slides"])
-    # Две РАЗНЫЕ метрики (CC-13 Ф0). «Чистота» — сколько слайдов композитор отдал готовыми;
-    # это качество МОДЕЛИ. «Закрыто бесплатно» — сколько не потребовало денег; это ДЕНЬГИ.
-    # Складывать их в одно число нельзя: тогда ремонт молча закрывает цель за композитора,
-    # и деградацию модели никто не заметит.
+    # Две РАЗНЫЕ метрики (CC-13 Ф0). «Чистота» — сколько слайдов легло без денег; это
+    # качество МОДЕЛИ и перебора. «Пересобрано» — что стоило денег. Складывать их в одно
+    # число нельзя: тогда платные пересборки прячутся за общим успехом.
     stats = {"slides_clean": 0, "slides_repaired": 0, "slides_recomposed": 0,
-             "repair_calls": 0, "recompose_calls": 0}
+             "repair_calls": 0, "recompose_calls": 0, "rounds": 0}
 
-    # Идём по позициям. Упавший слайд пересобираем В ИЗОЛЯЦИИ: результат — 1 или 2 слайда
-    # (разбивка при переполнении), вклеиваем на место позиции — соседи не двигаются логически,
-    # только сдвигается нумерация (total пересчитываем). total берём актуальным каждый раз.
-    i = 0
-    while i < len(slides):
-        attempts = 0
-        repaired = False
-        while True:
-            total = len(slides)
+    report = None
+    for attempt in range(per_slide_attempts + 1):
+        # Схему здесь НЕ перепроверяем: со второго раунда в слайдах живут служебные поля
+        # самого движка (`_notch` и подобные), и схема входа о них знать не обязана.
+        prepared = prepare_spec({"slides": slides}, photos_dir, debug_dir)
+        slides = list(prepared["slides"])
+        stats["rounds"] = attempt + 1
+        report = render_deck(prepared, out_pptx, photos_dir=photos_dir, prepare=False)
+        # Слайды после перебора — это то, что реально поехало в .pptx: дальше работаем
+        # с ними, иначе следующий раунд пересобирал бы уже не ту раскладку.
+        slides = list(report["spec"]["slides"])
+        issues = report.get("issues") or {}
+        if not issues:
+            break
+        if attempt == per_slide_attempts:
+            first = min(issues)
+            raise DeckBuildError(
+                f"слайд {first}/{len(slides)}: ни перебор раскладок, ни {attempt} "
+                f"пересборок не разложили слайд в дизайн-код. "
+                + "; ".join(issues[first])
+            )
+        # Правим с конца: вклейка может дать два слайда вместо одного, и номера ниже по
+        # колоде сдвинутся — идя сверху вниз, мы бы правили уже не те позиции.
+        for number in sorted(issues, reverse=True):
+            claim = "; ".join(issues[number])
+            # СНАЧАЛА БЕСПЛАТНО (CC-13 Ф0). Перебор раскладок уже отработал внутри сборки,
+            # но у ремонта есть ход, которого у перебора нет: РАЗБИТЬ перегруженный слайд
+            # надвое. Пока он справляется, модель не зовём.
             try:
-                validate_slide(slides[i], i + 1, total, photos_dir)
-                if repaired:
-                    stats["slides_repaired"] += 1
-                elif attempts:
-                    stats["slides_recomposed"] += 1
-                else:
-                    stats["slides_clean"] += 1
-                break
-            except CompositionError as exc:
-                # СНАЧАЛА БЕСПЛАТНО (CC-13 Ф0). Порядок был обратным: две платные пересборки
-                # у модели, и лишь потом детерминированный ремонт. Из-за этого за три живых
-                # прогона Ф5 ремонт не вызвался НИ РАЗУ — модель всегда успевала раньше, и
-                # 60% бюджета уходило на то, что движок делает даром. Ремонт к тому же
-                # усилился в CC-12 (лестница архетипов, подчинённые заголовки, ступени KPI).
-                if not repaired:
-                    try:
-                        stats["repair_calls"] += 1
-                        new_slides = repair_slide(slides[i], i + 1, total, photos_dir)
-                    except RepairFailed:
-                        pass  # не справился — платим модели, это её случай
-                    else:
-                        slides[i:i + 1] = format_numbers_in_slides(new_slides)
-                        repaired = True
-                        continue  # перепроверить slides[i] при живом total
-                if attempts >= per_slide_attempts:
-                    raise DeckBuildError(
-                        f"слайд {i + 1}/{total}: ни ремонт, ни {attempts} пересборок "
-                        f"не разложили слайд в дизайн-код. {exc}"
-                    )
-                attempts += 1
-                stats["recompose_calls"] += 1
-                new_slides = recompose_slide(
-                    slides[i], str(exc), _deck_context(slides), i + 1, total,
-                    mode=mode, usage_out=usage,
-                )
-                new_slides = format_numbers_in_slides(new_slides)  # та же типографика на пересборке
-                slides[i:i + 1] = new_slides  # вклейка 1–2 слайдов на место упавшего
-                repaired = False  # у нового слайда свои дефекты — ремонт снова в игре
-        i += 1
+                stats["repair_calls"] += 1
+                fixed = repair_slide(slides[number - 1], number, len(slides), photos_dir)
+            except RepairFailed:
+                pass                       # не справился — это случай модели
+            else:
+                stats["slides_repaired"] += 1
+                slides[number - 1:number] = fixed
+                continue
+            stats["recompose_calls"] += 1
+            stats["slides_recomposed"] += 1
+            new_slides = recompose_slide(
+                slides[number - 1], claim, _deck_context(slides),
+                number, len(slides), mode=mode, usage_out=usage,
+            )
+            slides[number - 1:number] = new_slides
 
-    _dump(debug_dir, "final_spec.json", {"slides": slides})
     total = len(slides)
     stats["slides_total"] = total
-    # Чистота композитора — качество МОДЕЛИ. Бесплатно закрытые — ДЕНЬГИ.
+    touched = stats["slides_recomposed"] + stats["slides_repaired"]
+    stats["slides_clean"] = max(0, total - touched)
     stats["composer_clean_rate"] = stats["slides_clean"] / total if total else 0.0
-    stats["free_rate"] = ((stats["slides_clean"] + stats["slides_repaired"]) / total
-                          if total else 0.0)
+    # Деньги: сколько слайдов обошлись без модели (чистые + починенные движком).
+    stats["free_rate"] = ((total - stats["slides_recomposed"]) / total) if total else 0.0
+    _dump(debug_dir, "final_spec.json", {"slides": slides})
     _dump(debug_dir, "build_stats.json", stats)
 
-    # Финальный рендер — авторитетная проверка всей колоды с корректным total у каждого слайда.
-    result = render({"slides": slides}, out_pptx, photos_dir=photos_dir)
-    result["build_stats"] = stats
-    return result
+    return {
+        "slides": total,
+        "missing_photos": report.get("missing_photos", []),
+        "warnings": deck_warnings({"slides": slides}),
+        "advice": report.get("advice", {}),
+        "build_stats": stats,
+    }
 
 
 def build_deck(cleaned, photo_names, mode, out_pptx, photos_dir, usage,

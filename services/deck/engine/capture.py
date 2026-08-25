@@ -212,6 +212,8 @@ class Capture:
 
     def __init__(self, headless=True):
         self._headless = headless
+        # Временные страницы, написанные рядом с картинками: убираются при закрытии.
+        self._page_files = set()
         self._pw = None
         self._browser = None
         self._page = None
@@ -228,6 +230,12 @@ class Capture:
             self._browser.close()
         if self._pw:
             self._pw.stop()
+        for page_file in self._page_files:
+            try:
+                page_file.unlink()
+            except OSError:
+                pass          # не убралась — не повод ронять сборку
+        self._page_files.clear()
         return False
 
     def open(self, html, base_dir=None):
@@ -243,6 +251,10 @@ class Capture:
             page_file = Path(base_dir) / '_deck.html'
             page_file.write_text(html, encoding='utf-8')
             self._page.goto(page_file.resolve().as_uri(), wait_until='load')
+            # Страница нужна ровно до загрузки: дальше живёт открытый документ. Файл
+            # остаётся в чужой папке (каталог фото сотрудника, фикстуры репозитория) —
+            # и в ней ему делать нечего. Запоминаем и убираем на закрытии.
+            self._page_files.add(page_file)
         # Ждём и шрифты, и картинки: у неготовой картинки naturalWidth = 0, и слот
         # «contain» снимается без реального прямоугольника — пропорция уезжает молча.
         self._page.evaluate('''async () => {

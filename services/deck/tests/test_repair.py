@@ -12,7 +12,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "pipeline"))
 
-from engine.render import validate_slide  # noqa: E402
+from engine.measure import validate_slide  # noqa: E402
 from engine.brand import CompositionError  # noqa: E402
 from pipeline.repair import repair_slide, RepairFailed, _heading_floor  # noqa: E402
 from pipeline.verbatim import collect_author_text, verbatim_diff  # noqa: E402

@@ -17,7 +17,7 @@ from engine.contract import (  # noqa: E402
     as_prompt, assert_known_color, block_types, color_roles, contract, role_enums,
     type_roles,
 )
-from engine.render import resolve_color  # noqa: E402
+from engine.measure import resolve_color  # noqa: E402
 
 
 def test_every_color_role_is_actually_paintable():

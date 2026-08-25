@@ -13,7 +13,8 @@ import pytest
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from engine import brand, layout, render as render_mod  # noqa: E402
+from engine import brand, layout, measure as render_mod  # noqa: E402
+from pipeline.webbuild import render_deck  # noqa: E402
 from engine.brand import (  # noqa: E402
     CHALK, CHARCOAL, PATTERN, WHITE, contrast_weight, measurable, measure_rich,
     text_line_width,
@@ -287,10 +288,11 @@ def test_archetype_demo_spec_builds_clean(tmp_path):
     параметры), собирается без единого нарушения дизайн-кода и без предупреждений."""
     spec = json.loads((_ROOT / "specs" / "archetypes_demo.json").read_text(encoding="utf-8"))
     render_mod.validate_spec(spec)
-    result = render_mod.render(spec, tmp_path / "demo.pptx",
-                               photos_dir=str(_ROOT / "tests" / "fixtures" / "photos"))
+    result = render_deck(spec, tmp_path / "demo.pptx",
+                         photos_dir=str(_ROOT / "tests" / "fixtures" / "photos"))
     assert result["slides"] == 6
-    assert result["warnings"] == [], result["warnings"]
+    assert result["issues"] == {}, result["issues"]
+    assert render_mod.deck_warnings(spec) == [], render_mod.deck_warnings(spec)
     # Спека обязана остаться КОМПОЗИТОРСКОЙ: ни одной координаты, только имена и сетка.
     allowed = {"bg", "anchor", "layout", "params", "blocks", "mark"}
     for slide in spec["slides"]:

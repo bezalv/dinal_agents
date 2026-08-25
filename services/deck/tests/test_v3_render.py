@@ -9,7 +9,8 @@ from pptx import Presentation
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from engine import render as render_mod  # noqa: E402
+from engine import measure as render_mod  # noqa: E402
+from pipeline.webbuild import render_deck  # noqa: E402
 from engine.brand import CompositionError, GREEN_DARK, SALAT, TYPE  # noqa: E402
 
 
@@ -29,7 +30,7 @@ def test_accent_heading_renders_mixed_runs(tmp_path):
          "accent": "продажами", "span": 10},
     )]}
     out = tmp_path / "accent.pptx"
-    render_mod.render(spec, out)
+    render_deck(spec, out)
     prs = Presentation(str(out))
     runs = [r for sh in prs.slides[0].shapes if sh.has_text_frame
             for p in sh.text_frame.paragraphs for r in p.runs]
@@ -60,7 +61,7 @@ def test_kpi_row_renders_and_glued_currency_does_not_wrap(tmp_path):
              ("13%", "доля от всех отказов"),
              ("6,56 млн ₽", "сумма найденных потерь")),
     )]}
-    result = render_mod.render(spec, tmp_path / "kpi.pptx")
+    result = render_deck(spec, tmp_path / "kpi.pptx")
     assert result["slides"] == 1
 
 
@@ -87,8 +88,8 @@ def test_mark_draws_pale_sign_without_eating_air(tmp_path):
     render_mod.validate_slide(with_mark, 2, 5, ".")
     prs_path_a = tmp_path / "a.pptx"
     prs_path_b = tmp_path / "b.pptx"
-    render_mod.render({"slides": [lean]}, prs_path_a)
-    render_mod.render({"slides": [with_mark]}, prs_path_b)
+    render_deck({"slides": [lean]}, prs_path_a)
+    render_deck({"slides": [with_mark]}, prs_path_b)
     pics_a = sum(1 for sh in Presentation(str(prs_path_a)).slides[0].shapes if sh.shape_type == 13)
     pics_b = sum(1 for sh in Presentation(str(prs_path_b)).slides[0].shapes if sh.shape_type == 13)
     assert pics_b == pics_a + 1, "mark:true добавляет ровно одну картинку-знак"

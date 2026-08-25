@@ -63,10 +63,12 @@ sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE / "pipeline"))
 from pipeline.extract import extract_text  # noqa: E402
 from pipeline.clean import clean  # noqa: E402
-from pipeline.build import build_deck, compose_spec, finish_deck, prepare_spec  # noqa: E402
+from pipeline.build import (  # noqa: E402
+    build_deck, compose_spec, drop_engine_marks, finish_deck, prepare_spec,
+)
 from pipeline.placement import build_placements  # noqa: E402
 from pipeline.vision import classify_image  # noqa: E402
-from engine.render import validate_spec  # noqa: E402
+from engine.measure import validate_spec  # noqa: E402
 
 ARTIFACT_DIR = Path(
     os.environ.get("DECK_ARTIFACT_DIR", Path(tempfile.gettempdir()) / "dinal_deck_artifacts")
@@ -260,6 +262,10 @@ async def render_confirmed(req: Request):
     spec = body.get("spec")
     if not spec or not isinstance(spec, dict) or not spec.get("slides"):
         raise HTTPException(422, "Нужна spec c непустым slides.")
+    # Спека могла вернуться после прошлой сборки — со служебными пометками движка.
+    # Их снимаем до проверки схемы: схема описывает контракт КОМПОЗИТОРА, а пометки
+    # движок ставит себе сам и пересчитывает на каждом проходе.
+    spec = drop_engine_marks(spec)
     try:
         validate_spec(spec)
     except ValueError as exc:

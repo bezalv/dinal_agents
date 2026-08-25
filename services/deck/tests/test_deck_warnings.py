@@ -6,7 +6,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from engine.render import deck_warnings  # noqa: E402
+from engine.measure import deck_warnings  # noqa: E402
 
 
 def _slide(bg, *blocks):

@@ -36,7 +36,7 @@ def color_roles():
     Список не выписан рядом руками: он снимается с реализации, поэтому не может
     разойтись с ней при следующей правке палитры.
     """
-    from .render import resolve_color
+    from .measure import resolve_color
     roles = []
     for name in ("strong", "body", "muted", "accent", "on-accent"):
         try:

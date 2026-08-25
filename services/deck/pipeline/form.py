@@ -22,7 +22,7 @@ import re
 
 from engine.brand import DOMINANCE_REQUIRED_ABOVE, MIN_DOMINANCE, TYPE
 from engine.layout import nav_number_of, measure_block, work_rect
-from engine.render import slide_sizes
+from engine.measure import slide_sizes
 
 # Поля формы, которые модель больше не выбирает. Счётчик по ним — метрика того, врёт ли
 # промпт: если через месяц модель всё ещё шлёт `span`, значит граница объявлена, но не

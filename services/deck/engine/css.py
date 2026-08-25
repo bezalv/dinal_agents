@@ -82,7 +82,7 @@ def type_tokens():
 
 def color_tokens(bg):
     """Цветовые роли под конкретный фон — через ту же функцию, что красит старый рендер."""
-    from .render import resolve_color
+    from .measure import resolve_color
     from .contract import color_roles
     return {f'--color-{role}': _hex(resolve_color(role, bg)) for role in color_roles()}
 

@@ -86,7 +86,7 @@ def test_split_keeps_verbatim_intact():
 
 def test_bounds_catch_overflow_past_right_margin():
     # col:8 + span:12 -> правый край 1978px при холсте 1280. Ось X не проверялась ВООБЩЕ.
-    from engine.render import validate_slide
+    from engine.measure import validate_slide
     from engine.brand import CompositionError
     slide = {"bg": "light", "anchor": "top", "blocks": [
         {"type": "heading", "role": "h2", "text": "Короткий", "col": 8, "span": 12}]}
@@ -97,7 +97,7 @@ def test_bounds_catch_overflow_past_right_margin():
 def test_short_string_does_not_mask_a_box_overflow():
     # Инк идёт по РЕАЛЬНОЙ ширине строки: короткое слово в вылезающем боксе раньше
     # проходило незамеченным. Containment считается по ОБЪЯВЛЕННОЙ ширине.
-    from engine.render import validate_slide
+    from engine.measure import validate_slide
     from engine.brand import CompositionError
     with pytest.raises(CompositionError, match="за правое поле"):
         validate_slide({"bg": "light", "anchor": "top", "blocks": [
