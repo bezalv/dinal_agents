@@ -132,8 +132,24 @@ export interface ChatRepository {
   deleteChatForUser(userId: string, chatId: string): Promise<boolean>
   appendUserMessage(input: { chatId: string; content: string; title?: string }): Promise<ChatMessageDto>
   startAssistantMessage(input: { chatId: string; model: string }): Promise<ChatMessageDto>
-  restartAssistantMessage(messageId: string, model: string): Promise<ChatMessageDto>
+  /**
+   * Повтор провалившегося сообщения. Расход прошлых попыток СОХРАНЯЕТСЯ: деньги за них
+   * уже ушли провайдеру. `null` — сообщение уже не `failed` (кто-то повторил раньше);
+   * это гарантия «один пишущий на сообщение», на которой стоит накопление расхода.
+   */
+  restartAssistantMessage(messageId: string, model: string): Promise<ChatMessageDto | null>
+  /**
+   * Завершение прогона. Расход ПРИБАВЛЯЕТСЯ к уже записанному, а не заменяет его:
+   * у сборки колоды платных этапов несколько (план, затем рендер). `null` в колонке
+   * значит «ещё ничего не тратили» и отличается от нуля.
+   */
   completeAssistantMessage(messageId: string, update: CompleteMessageUpdate): Promise<ChatMessageDto>
+  /**
+   * Записать расход этапа, не меняя статус сообщения. Нужен там, где между «этап
+   * оплачен» и «прогон завершён» есть работа, способная упасть: провал пишется через
+   * failAssistantMessage, а он расход не сохраняет. Прибавляет, как и завершение.
+   */
+  addAssistantUsage(messageId: string, usage: LlmUsage): Promise<void>
   failAssistantMessage(messageId: string, input: { content: string; error: string }): Promise<ChatMessageDto>
   addInputAttachments(messageId: string, attachments: InputAttachmentInput[]): Promise<void>
   createArtifactAttachment(messageId: string, input: InputAttachmentInput): Promise<ChatMessageDto>
@@ -148,10 +164,18 @@ export interface ChatRepository {
   >
   /** Сохранить vision-разборы вложений (кэш — повторный прогон зрение не платит). */
   setAttachmentAnalyses(entries: { attachmentId: string; analysis: AttachmentAnalysis }[]): Promise<void>
-  /** Пауза job: статус awaiting_layout + persisted раскладка (переживает рестарт). */
+  /**
+   * Пауза job: статус awaiting_layout + persisted раскладка (переживает рестарт).
+   * Расход сюда НЕ передаётся: он пишется через addAssistantUsage сразу по факту
+   * оплаты, до всего, что может упасть по дороге к паузе.
+   */
   pauseAssistantForLayout(messageId: string, pendingLayout: unknown): Promise<ChatMessageDto>
   /** Раскладка приостановленного сообщения (null — нет паузы). */
   getPendingLayout(messageId: string): Promise<unknown | null>
-  /** Возобновление после подтверждения: статус streaming, раскладка обновлена. */
-  resumeAssistantFromLayout(messageId: string, pendingLayout: unknown): Promise<ChatMessageDto>
+  /**
+   * Возобновление после подтверждения: статус streaming, раскладка обновлена.
+   * `null` — сообщение уже не на паузе, значит подтверждение выиграл кто-то другой.
+   * Именно этот гард не даёт двум одновременным confirm-layout запустить два рендера.
+   */
+  resumeAssistantFromLayout(messageId: string, pendingLayout: unknown): Promise<ChatMessageDto | null>
 }

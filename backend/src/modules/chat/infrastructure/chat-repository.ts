@@ -14,6 +14,45 @@ type AttachmentRow = {
   createdAt: Date
 }
 
+/** Сложить расход этапов. `null` означает «этап не тратил», а не «ноль». */
+function addTokens(previous: number | null | undefined, next: number | null | undefined) {
+  if (previous == null) return next ?? null
+  return previous + (next ?? 0)
+}
+
+function addCost(previous: { toNumber(): number } | null | undefined, next: number | null | undefined) {
+  if (previous == null) return next ?? null
+  return previous.toNumber() + (next ?? 0)
+}
+
+const usageSelect = { promptTokens: true, completionTokens: true, costRub: true } as const
+
+type UsageRow = { promptTokens: number | null; completionTokens: number | null; costRub: { toNumber(): number } | null }
+type UsageInput = { promptTokens: number | null; completionTokens: number | null; costRub: number | null }
+
+/**
+ * Патч колонок расхода: этап ПРИБАВЛЯЕТСЯ к уже записанному.
+ *
+ * Сообщение копит расход всех своих оплаченных этапов: у сборки колоды их минимум два
+ * (план, затем рендер), а после «Повторить» — больше. Поэтому единственное место, где
+ * колонки обнуляются, — создание сообщения.
+ *
+ * Чтение-и-запись здесь намеренно не в транзакции: на сообщение приходится ровно один
+ * пишущий прогон, и держат это статус-гарды в restartAssistantMessage и
+ * resumeAssistantFromLayout, а не блокировка строки.
+ *
+ * Граница этой гарантии — процесс, а не база: реестр прогонов и стартовый zombie-sweep
+ * тоже живут в памяти инстанса. При `instance_count > 1` она ломается вся целиком, не
+ * только здесь — см. «Long-Running SSE Jobs» в docs/DEPLOYMENT.md.
+ */
+function addUsage(previous: UsageRow | null, usage: UsageInput | undefined) {
+  return {
+    promptTokens: addTokens(previous?.promptTokens, usage?.promptTokens),
+    completionTokens: addTokens(previous?.completionTokens, usage?.completionTokens),
+    costRub: addCost(previous?.costRub, usage?.costRub),
+  }
+}
+
 function toAttachmentDto(attachment: AttachmentRow): AttachmentDto {
   return {
     id: attachment.id,
@@ -148,35 +187,44 @@ export function createPrismaChatRepository(db: DbClient): ChatRepository {
     },
 
     async restartAssistantMessage(messageId, model) {
-      const message = await db.message.update({
+      // Захват по статусу: два одновременных «Повторить» иначе запустят два прогона на
+      // одном сообщении, а расход у них СКЛАДЫВАЕТСЯ — получилась бы двойная стоимость
+      // и два артефакта. Проигравший получает null и наверх уходит «нельзя повторить».
+      const claimed = await db.message.updateMany({
+        where: { id: messageId, status: 'failed' },
+        // Расход прошлой попытки НЕ обнуляем: у колоды план мог быть оплачен до того,
+        // как упал рендер, и эти деньги обязаны остаться в отчёте.
+        data: { status: 'streaming', content: '', error: null, model },
+      })
+      if (claimed.count === 0) return null
+      const message = await db.message.findUniqueOrThrow({
         where: { id: messageId },
-        data: {
-          status: 'streaming',
-          content: '',
-          error: null,
-          model,
-          promptTokens: null,
-          completionTokens: null,
-          costRub: null,
-        },
         include: { attachments: true },
       })
       return toMessageDto(message)
     },
 
     async completeAssistantMessage(messageId, update) {
+      // Расход КОПИТСЯ по этапам. У сборки презентации их два, и оба платные:
+      // планирование (композитор + разбор картинок) и пересборка после подтверждения.
+      // Раньше завершение перезаписывало колонки тем, что вернул последний этап, —
+      // а он модель не вызывает, и в базе оставался null при реально потраченных деньгах.
+      const previous = await db.message.findUnique({ where: { id: messageId }, select: usageSelect })
       const message = await db.message.update({
         where: { id: messageId },
         data: {
           status: 'completed',
           content: update.content,
-          promptTokens: update.promptTokens,
-          completionTokens: update.completionTokens,
-          costRub: update.costRub,
+          ...addUsage(previous, update),
         },
         include: { attachments: true },
       })
       return toMessageDto(message)
+    },
+
+    async addAssistantUsage(messageId, usage) {
+      const previous = await db.message.findUnique({ where: { id: messageId }, select: usageSelect })
+      await db.message.update({ where: { id: messageId }, data: addUsage(previous, usage) })
     },
 
     async failAssistantMessage(messageId, input) {
@@ -263,6 +311,8 @@ export function createPrismaChatRepository(db: DbClient): ChatRepository {
     },
 
     async pauseAssistantForLayout(messageId, pendingLayout) {
+      // Расход планирования сюда не приходит: он записан через addAssistantUsage сразу
+      // по факту оплаты. Пауза — это только статус и persisted-раскладка.
       const message = await db.message.update({
         where: { id: messageId },
         data: { status: 'awaiting_layout', pendingLayout: pendingLayout as object },
@@ -281,9 +331,16 @@ export function createPrismaChatRepository(db: DbClient): ChatRepository {
     },
 
     async resumeAssistantFromLayout(messageId, pendingLayout) {
-      const message = await db.message.update({
-        where: { id: messageId },
+      // Захват паузы: подтвердить раскладку может только тот запрос, который застал её
+      // ждущей. Без этого две вкладки (или двойной клик) проходили проверку обе, и на
+      // одном сообщении запускались два рендера — два артефакта и двойной расход.
+      const claimed = await db.message.updateMany({
+        where: { id: messageId, status: 'awaiting_layout' },
         data: { status: 'streaming', pendingLayout: pendingLayout as object },
+      })
+      if (claimed.count === 0) return null
+      const message = await db.message.findUniqueOrThrow({
+        where: { id: messageId },
         include: { attachments: true },
       })
       return toMessageDto(message)

@@ -20,6 +20,22 @@ export function parseSseBuffer(buffer: string): { events: ChatStreamEvent[]; res
   return { events, rest }
 }
 
+/**
+ * Соединение оборвалось ПОСЛЕ того, как сервер начал отвечать.
+ *
+ * Работа при этом продолжается на сервере сама по себе, поэтому такой обрыв — не отказ,
+ * а повод переподключить наблюдателя. Отличать его по типу ошибки нельзя: упавший
+ * `fetch` (бэкенд лёг, офлайн, CORS) даёт такой же `TypeError`, но там запрос не дошёл
+ * и работы не существует — про это пользователю сказать обязаны. Поэтому маркер ставит
+ * тот, кто точно знает фазу: читатель уже полученного тела ответа.
+ */
+export class ChatStreamDroppedError extends Error {
+  constructor(cause: unknown) {
+    super('Поток событий прервался', { cause })
+    this.name = 'ChatStreamDroppedError'
+  }
+}
+
 /** Read an SSE response body to completion, delivering each parsed event. */
 export async function readSseStream(
   body: ReadableStream<Uint8Array>,
@@ -30,7 +46,15 @@ export async function readSseStream(
   let buffer = ''
 
   for (;;) {
-    const { done, value } = await reader.read()
+    // Оборачиваем ровно чтение сокета. Разбор кадра остаётся снаружи: сломанный формат
+    // события — настоящая ошибка, и глушить её как «обрыв» нельзя.
+    let chunk: ReadableStreamReadResult<Uint8Array>
+    try {
+      chunk = await reader.read()
+    } catch (error) {
+      throw new ChatStreamDroppedError(error)
+    }
+    const { done, value } = chunk
     if (done) break
     buffer += decoder.decode(value, { stream: true })
     const { events, rest } = parseSseBuffer(buffer)

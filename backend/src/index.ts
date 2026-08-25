@@ -19,6 +19,11 @@ const app = createApp({ env: runtime.env, prisma: runtime.prisma })
 const server = Bun.serve({
   port: runtime.env.PORT,
   fetch: app.fetch,
+  // Сборка презентации — минуты: модель планирует, композитор раскладывает, движок
+  // рисует. Значение Bun по умолчанию (10 секунд) рвало ровно этот запрос, и в чате
+  // появлялось «Не удалось отправить сообщение» при живой, идущей своим ходом работе.
+  // 255 — потолок, который принимает Bun; это предел ожидания, а не задержка.
+  idleTimeout: 255,
 })
 
 console.log(`Backend listening on ${server.url}`)
