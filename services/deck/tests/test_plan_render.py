@@ -81,7 +81,9 @@ def test_build_placements_splits_placed_and_unplaced():
     assert placements[0]["thesis"] == "1 132 269 ₽"
     by_id = {u["imageId"]: u for u in unplaced}
     assert "не распознан" in by_id["снимок.jpg"]["reason"]
-    assert "не нашлось слайда" in by_id["лишний.png"]["reason"]
+    # Формулировка адресована сотруднику: что делать, а не почему движку не подошло.
+    assert "укажите слайд" in by_id["лишний.png"]["reason"]
+    assert "фото офиса" in by_id["лишний.png"]["reason"]
 
 
 # ------------------------------------------------- compose получает разборы скринов
@@ -216,3 +218,20 @@ def test_render_builds_confirmed_spec_without_compose(monkeypatch, tmp_path):
 def test_render_rejects_spec_off_contract():
     resp = _client().post("/render", json={"spec": {"slides": [{"bg": "purple"}]}})
     assert resp.status_code == 422
+
+
+def test_photo_block_counts_as_placed_like_a_screenshot():
+    """Фотография, поставленная композитором блоком `image`, — размещена.
+
+    Живой прогон CC-26: три фотографии объекта стояли на слайдах 1, 2 и 11, а предпросмотр
+    показывал сотруднику все три как «не размещены» — сводка знала только про `shot`.
+    """
+    slide = {"bg": "light", "layout": "split", "blocks": [
+        {"type": "heading", "role": "h2", "text": "Отель ЮГРА в Ханты-Мансийске"},
+        {"type": "image", "source": "отель.jpg", "slot": "aside", "mode": "cover"},
+    ]}
+    analyses = {"отель.jpg": {"kind": "photo", "topic": "визуализация отеля ЮГРА",
+                              "numbers": [], "confidence": 0.8}}
+    placements, unplaced = build_placements({"slides": [slide]}, analyses)
+    assert unplaced == []
+    assert placements[0]["imageId"] == "отель.jpg" and placements[0]["slide"] == 1

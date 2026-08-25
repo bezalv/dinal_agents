@@ -103,8 +103,17 @@ def score_match(analysis, slide_text):
     return _CONF_GUESS, "лучшая догадка композитора — прямых совпадений темы/чисел нет"
 
 
+# Блоки, которыми композитор ставит картинку на слайд. `shot` — скриншот-улика в рамке
+# с подписью, `image` — фотография или рендер в зоне раскладки. Для сводки это одно и то
+# же событие: картинка НАШЛА своё место. Раньше здесь стоял только `shot`, и на живом КП
+# (CC-26) все три фотографии объекта — размещённые композитором на слайдах 1, 2 и 11 —
+# показывались сотруднику как «не размещены». Сводка, называющая размещённое потерянным,
+# хуже отсутствия сводки.
+_PLACING_BLOCKS = ("shot", "image")
+
+
 def build_placements(spec, analyses):
-    """Спека с shot-блоками + разборы картинок -> (placements, unplaced).
+    """Спека с картинками + разборы картинок -> (placements, unplaced).
 
     Одна картинка на один слайд — соблюдает композитор; если он поставил один скрин
     дважды, в placements попадут оба (предпросмотр покажет, сотрудник переставит).
@@ -114,7 +123,7 @@ def build_placements(spec, analyses):
     for i, slide in enumerate(spec.get("slides", []), 1):
         text = _slide_text(slide)
         for b in slide.get("blocks", []):
-            if b.get("type") != "shot":
+            if b.get("type") not in _PLACING_BLOCKS:
                 continue
             name = b.get("source", "")
             conf, reason = score_match(analyses.get(name), text)
@@ -134,6 +143,7 @@ def build_placements(spec, analyses):
         if not analysis or analysis.get("kind") == "unrecognized":
             reason = "файл не распознан"
         else:
-            reason = "не нашлось слайда-доказательства под тему: " + analysis.get("topic", "")[:60]
+            reason = ("не понял, куда поставить: «" + analysis.get("topic", "")[:60]
+                      + "» — укажите слайд")
         unplaced.append({"imageId": name, "filename": name, "reason": reason})
     return placements, unplaced
