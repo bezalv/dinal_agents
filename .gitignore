@@ -7,6 +7,8 @@ build/
 coverage/
 .vite/
 .scratch/
+# Локальные копии планов и черновиков — рабочий стол, а не репозиторий.
+tmp/
 playwright-report/
 test-results/
 webapp/e2e/.artifacts/

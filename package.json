@@ -12,6 +12,9 @@
     "packages/*"
   ],
   "scripts": {
+    "start": "bun scripts/start.mjs",
+    "stop": "bun scripts/stop.mjs",
+    "doctor": "bun scripts/doctor.mjs",
     "dev": "bun run --filter '*' --parallel dev",
     "dev:webapp": "bun run --cwd webapp dev",
     "dev:website": "bun run --cwd website dev",
