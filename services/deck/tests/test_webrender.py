@@ -242,3 +242,31 @@ def test_no_block_disappears_between_spec_and_pptx(browser, tmp_path):
                      'Дело в том, что потери не видно.', '89,8', '13', 'выгрузка'):
         assert expected in text, f'блок спеки не доехал до pptx: {expected}'
     assert 'text' in _expected_blocks(spec['slides'][0])
+
+
+# ------------------------------------------- CC-30 Ф0: страж возможностей конвертера
+
+def test_vector_element_stops_the_build_instead_of_disappearing(browser, tmp_path):
+    """SVG на слайде роняет сборку, а не исчезает из .pptx молча.
+
+    Проба CC-28: кольцо и трапеция были видны в браузере, снимок их не заметил, и файл
+    получился без них — без ошибки, без предупреждения. Пока в шаблонах вектора нет,
+    дефект спит; первый же блок с дугой отдал бы клиенту слайд с дырой вместо графика.
+    """
+    from engine.webrender import UnsupportedElement, build_pptx
+
+    page = ('<!doctype html><html><head><meta charset="utf-8"></head><body>'
+            '<section class="slide" id="s1" style="width:1280px;height:720px;position:relative">'
+            '<div style="position:absolute;left:72px;top:72px">Заголовок</div>'
+            '<svg width="180" height="180" style="position:absolute;left:72px;top:400px">'
+            '<circle cx="90" cy="90" r="70" fill="none" stroke="#72D32C" stroke-width="18"/>'
+            '</svg></section></body></html>')
+    browser.open(page)
+    geometry = browser.deck_geometry()
+
+    unsupported = [n for n in geometry[0]['nodes'] if n['kind'] == 'unsupported']
+    assert unsupported and unsupported[0]['tag'] == 'svg', geometry[0]['nodes']
+
+    with pytest.raises(UnsupportedElement, match='svg'):
+        build_pptx(geometry, tmp_path / 'deck.pptx')
+    assert not (tmp_path / 'deck.pptx').exists(), 'файл не должен появляться с дырой'

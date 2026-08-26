@@ -160,8 +160,37 @@ def _add_image(slide, node, photos_dir):
     return picture
 
 
+class UnsupportedElement(Exception):
+    """В разметке есть то, что конвертер не вынесет в .pptx."""
+
+
+def guard_supported(slides_geometry):
+    """Упасть, если на слайдах есть элементы, которых конвертер не умеет.
+
+    Конвертер выносит текст, картинку и прямоугольник — больше ничего. Всё остальное
+    браузер рисует, а .pptx получается без этого: на пробе CC-28 кольцо и трапеция
+    исчезли из файла без единого предупреждения. Пока в шаблонах нет вектора, дефект
+    спит; первый же блок с дугой отдал бы клиенту слайд с дырой вместо графика.
+
+    Поэтому молчание запрещено: сборка падает и называет слайд и элемент. Расширение
+    конвертера (SVG -> нативные фигуры pptx) — отдельное решение, страж его не ждёт.
+    """
+    found = []
+    for index, geometry in enumerate(slides_geometry, 1):
+        for node in geometry.get('nodes', []):
+            if node.get('kind') == 'unsupported':
+                rect = node['rect']
+                found.append(f"слайд {index}: элемент <{node.get('tag')}> "
+                             f"{rect['w']:.0f}x{rect['h']:.0f} в {rect['x']:.0f},{rect['y']:.0f}")
+    if found:
+        raise UnsupportedElement(
+            "конвертер вынесет только текст, картинку и прямоугольник — остальное"
+            " пропало бы из .pptx молча:" + chr(10) + chr(10).join(found))
+
+
 def build_pptx(slides_geometry, out_path, photos_dir='.', exact_faces=False):
     """Геометрия колоды -> .pptx. Возвращает счётчик объектов для отчёта и проверок."""
+    guard_supported(slides_geometry)
     prs = Presentation()
     prs.slide_width = Emu(int(SLIDE_W * 9525))
     prs.slide_height = Emu(int(SLIDE_H * 9525))
