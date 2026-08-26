@@ -289,6 +289,34 @@ def _fmt_block(block):
 
             item["text"] = format_number_text(item.get("text", ""))
 
+    elif t == "progress":
+
+        for field in ("label", "value", "cap", "note"):
+
+            if block.get(field):
+
+                block[field] = format_number_text(block[field])
+
+    elif t == "table":
+
+        if block.get("head"):
+
+            block["head"] = [format_number_text(x) for x in block["head"]]
+
+        for row in block.get("rows", []):
+
+            row["cells"] = [format_number_text(x) for x in row.get("cells", [])]
+
+    elif t == "bars":
+
+        # И подпись, и величина: разряды в «1 132 269 ₽» должны связаться неразрывной
+        # шпацией так же, как везде, иначе полоса подписана числом, разорванным пополам.
+        for item in block.get("items", []):
+
+            item["label"] = format_number_text(item.get("label", ""))
+
+            item["value"] = format_number_text(item.get("value", ""))
+
     elif t == "kpi_row":
 
         # KPI-цифры — главный потребитель типографики: шпация разрядов, узкий ₽.
@@ -317,6 +345,12 @@ def _fmt_block(block):
 
 
 
+def _fmt_slide_source(slide):
+    """Подвал с источником — тот же текст автора: числа в нём набираются по тем же правилам."""
+    if slide.get("source"):
+        slide["source"] = format_number_text(slide["source"])
+
+
 def format_numbers_in_slides(slides):
 
     """Вернуть КОПИЮ списка слайдов с отформатированными числами (исходник не мутируем)."""
@@ -324,6 +358,8 @@ def format_numbers_in_slides(slides):
     out = copy.deepcopy(slides)
 
     for slide in out:
+
+        _fmt_slide_source(slide)
 
         for block in slide.get("blocks", []):
 

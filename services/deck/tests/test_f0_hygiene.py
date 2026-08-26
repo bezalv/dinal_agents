@@ -239,3 +239,59 @@ def test_split_anchor_repeats_only_leading_headings():
     }
     _a, b = _split_in_two(slide)
     assert [x["type"] for x in b["blocks"]] == ["heading", "list"], "якорь-заголовок повторён"
+
+
+def test_every_block_type_survives_the_cpu_measure():
+    """Каждый тип блока обязан проходить CPU-замер, а не только вёрстку в браузере.
+
+    Живой прогон CC-32: композитор впервые взял `table`, и сборка упала с
+    `ValueError: неизвестный тип блока` — блок был подключён к шаблону, схеме и трём
+    интеграциям, но не к замерному ядру, на котором стоят форма и ремонт. Тесты блока
+    этого не поймали: они шли по HTML-пути, где ветка `table` есть.
+
+    Здесь проверяется именно ЗАМЕР — тот путь, которым идут `assign_roles`,
+    `assign_archetypes` и `repair_slide`.
+    """
+    import json as _json
+    from engine.brand import CompositionError
+    from engine.measure import slide_sizes
+
+    schema = _json.loads((_ROOT / "schema" / "spec.schema.json").read_text(encoding="utf-8"))
+    types = set(schema["$defs"]["block"]["properties"]["type"]["enum"])
+
+    # Минимальный образец каждого типа: важно, что ветка замера существует, а не как
+    # именно блок выглядит.
+    sample = {
+        "eyebrow": {"type": "eyebrow", "text": "РАЗДЕЛ"},
+        "heading": {"type": "heading", "role": "h2", "text": "Заголовок"},
+        "text": {"type": "text", "role": "body", "content": "Абзац."},
+        "number": {"type": "number", "role": "display", "text": "42"},
+        "rule": {"type": "rule"},
+        "list": {"type": "list", "role": "body", "items": ["раз", "два"]},
+        "steps": {"type": "steps", "items": [{"num": "1", "text": "Шаг"}]},
+        "card": {"type": "card", "paras": ["Текст карточки"]},
+        "fields": {"type": "fields", "items": [{"label": "Метка", "text": "Значение"}]},
+        "image": {"type": "image", "source": "нет.png", "height": 200},
+        "shot": {"type": "shot", "source": "нет.png"},
+        "kpi_row": {"type": "kpi_row", "items": [{"value": "10", "label": "раз"},
+                                                 {"value": "20", "label": "два"}]},
+        "hairline": {"type": "hairline"},
+        "cta": {"type": "cta", "text": "Оставить заявку"},
+        "callout": {"type": "callout", "source": "нет.png", "value": "42", "caption": "подпись"},
+        "bars": {"type": "bars", "items": [{"label": "Раз", "value": "100"},
+                                           {"label": "Два", "value": "50"}]},
+        "table": {"type": "table", "rows": [{"cells": ["Позиция", "100"]},
+                                            {"cells": ["Другая", "50"]}]},
+        "progress": {"type": "progress", "label": "Расход", "value": "70", "cap": "100"},
+    }
+    assert types <= set(sample), f"нет образца для замера: {types - set(sample)}"
+
+    for kind in sorted(types):
+        slide = {"bg": "light", "layout": "flow", "blocks": [
+            {"type": "heading", "role": "h3", "text": "Заголовок"}, sample[kind]]}
+        try:
+            slide_sizes(slide, 1, 3, ".")
+        except CompositionError:
+            pass          # не влез — это законный ответ замера, ветка существует
+        except ValueError as exc:
+            raise AssertionError(f"замер не знает блок {kind!r}: {exc}") from exc

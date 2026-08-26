@@ -43,9 +43,34 @@ GOLDEN = {
               "aside": (600, 120, 608, 480)},
     "kpi-band": {"head": (72, 113, 1136, 155), "kpi": (72, 313, 1136, 180),
                  "foot": (72, 544, 1136, 104)},
+    # Раздел БЕЗ перечня тем: правой колонки нет, основная во всю ширину (как до CC-36).
     "backdrop-number": {"glyph": (726, -27, 634, 546), "main": (72, 200, 736, 380)},
     "full-number": {"main": (72, 200, 1136, 320)},
 }
+
+
+# Раздел С перечнем тем главы (CC-36): основная колонка уступает место правой.
+GOLDEN_WITH_AGENDA = {
+    "backdrop-number": {"glyph": (726, -27, 634, 546), "main": (72, 200, 640, 380),
+                        "agenda": (760, 200, 448, 380)},
+    "full-number": {"main": (72, 200, 700, 320), "agenda": (820, 200, 388, 320)},
+}
+
+
+@pytest.mark.parametrize("archetype", sorted(GOLDEN_WITH_AGENDA))
+def test_golden_zone_geometry_with_agenda(archetype):
+    """Перечень тем на разделе забирает правую колонку, и это зафиксировано числами.
+
+    Зона появляется ТОЛЬКО когда перечень есть: раздел без него не должен сужаться —
+    крупная цифра в узкой колонке переносится и вылезает за слот (поймано демо-спекой).
+    """
+    slide = _slide(TEXT, {"type": "list", "role": "body", "slot": "agenda",
+                          "items": ["Первая тема", "Вторая тема"]}, layout=archetype)
+    zones = layout.resolve_zones(slide)
+    assert set(zones) == set(GOLDEN_WITH_AGENDA[archetype])
+    for slot, expected in GOLDEN_WITH_AGENDA[archetype].items():
+        z = zones[slot]
+        assert (z.x, z.y, z.w, z.h) == pytest.approx(expected), f"{archetype}.{slot}"
 
 
 @pytest.mark.parametrize("archetype", sorted(GOLDEN))
@@ -86,17 +111,20 @@ def test_intentional_overlap_passes_and_stray_overlap_is_caught():
     архетип-подложку, слишком мягкая пропускает наезд — цена ошибки одинакова."""
 
     # (1) НАМЕРЕННО: гигантский глиф-подложка ПОД текстом — сам смысл backdrop-number.
-    #     Пара (glyph, main) объявлена в ALLOWED_OVERLAP, слои разные -> претензий нет.
+    #     Пара (glyph, agenda) объявлена в ALLOWED_OVERLAP, слои разные -> претензий нет.
+    #     Перечень тем главы (CC-36) лежит в правой колонке прямо поверх подложки; левая
+    #     колонка `main` с подложкой больше не пересекается — её сузили под эту колонку.
     intended = _slide(
         {"type": "heading", "role": "h2", "text": "Тонус"},
         {"type": "text", "role": "body", "content": "Учить менеджеров."},
+        {"type": "list", "role": "body", "slot": "agenda", "items": ["Разбор реплик", "Оценка навыка"]},
         layout="backdrop-number", params={"glyph": "03"},
     )
     z = layout.resolve_zones(intended)
     assert layout._rects_overlap(
         (z["glyph"].x, z["glyph"].y, z["glyph"].w, z["glyph"].h),
-        (z["main"].x, z["main"].y, z["main"].w, z["main"].h),
-    ), "фикстура бессмысленна: подложка и контент обязаны пересекаться"
+        (z["agenda"].x, z["agenda"].y, z["agenda"].w, z["agenda"].h),
+    ), "фикстура бессмысленна: подложка и перечень обязаны пересекаться"
     assert layout.layout_issues(intended) == [], \
         "намеренная подложка НЕ должна считаться дефектом"
 

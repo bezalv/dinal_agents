@@ -15,6 +15,11 @@
       "items": {
         "$ref": "#/$defs/slide"
       }
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Название презентации одной строкой. Движок ставит его в подвал содержательных слайдов рядом с номером страницы: через неделю клиент возвращается к файлу и должен понимать, что перед ним, не листая к обложке. Обложку, разделы и финал подписью не помечаем — там название и так стоит крупно."
     }
   },
   "$defs": {
@@ -140,6 +145,11 @@
         },
         "params": {
           "$ref": "#/$defs/layoutParams"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Источник данных слайда — как он написан у автора («Источник: О.К.Н.А. Маркетинг и ОКНА МЕДИА, ноябрь 2024 г., www.oknamedia.ru»). Ставится ПОЛЕМ, а не абзацем: подвал рисует движок, и на длинном материале атрибуция больше не может «сэкономиться». Заполняй его на каждом слайде, где данные пришли из чужого источника."
         }
       }
     },
@@ -165,7 +175,10 @@
             "kpi_row",
             "hairline",
             "cta",
-            "callout"
+            "callout",
+            "bars",
+            "table",
+            "progress"
           ]
         }
       },
@@ -393,6 +406,51 @@
           },
           "then": {
             "$ref": "#/$defs/calloutBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "bars"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/barsBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "table"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/tableBlock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "progress"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/progressBlock"
           }
         }
       ]
@@ -768,6 +826,13 @@
             "showcase"
           ],
           "description": "роль скриншота: улика при цифре (по умолчанию) или витрина продукта"
+        },
+        "origin": {
+          "enum": [
+            "chart",
+            "screen"
+          ],
+          "description": "Откуда картинка. `chart` — диаграмма, то есть ИСТОЧНИК чисел слайда; `screen` — снимок интерфейса, независимое свидетельство. Ставит движок по разбору зрения, композитор это поле не заполняет."
         }
       },
       "unevaluatedProperties": false
@@ -839,7 +904,8 @@
         "head",
         "kpi",
         "foot",
-        "media"
+        "media",
+        "agenda"
       ]
     },
     "layoutParams": {
@@ -971,6 +1037,151 @@
         },
         "caption": {
           "type": "string"
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "barsBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "type",
+        "items"
+      ],
+      "description": "Полосы: строка = подпись + величина автора. Длину полосы считает ДВИЖОК по числу внутри `value` — доля не объявляется, чтобы её нельзя было нарисовать мимо чисел. Больше семи строк не читают, а пересчитывают: это уже таблица.",
+      "properties": {
+        "type": {
+          "const": "bars"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 7,
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "value"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Авторское название строки."
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Авторская величина как она написана в тексте."
+              },
+              "accent": {
+                "type": "boolean",
+                "description": "Строка, ради которой слайд. Не указана ни у одной — движок выделит наибольшую: у слайда одна мысль, и раскрашивать всё подряд — то же, что не выделять ничего."
+              }
+            }
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "tableBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "type",
+        "rows"
+      ],
+      "description": "Таблица: перечень позиций, у каждой одно-два значения. Берётся там, где перечень и есть содержание слайда (смета, позиции, сроки по пунктам). Заголовки колонок необязательны — у сметы они обычно «Наименование» и «Стоимость», и повторять их на слайде незачем. Длинный перечень делится по слайдам, а не мельчится.",
+      "properties": {
+        "type": {
+          "const": "table"
+        },
+        "head": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Заголовки колонок, если они нужны читателю."
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": [
+              "cells"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "cells": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "Ячейки строки в авторском написании."
+              },
+              "total": {
+                "type": "boolean",
+                "description": "Итоговая строка: она отбивается чертой и набирается плотнее. Не больше одной на таблицу."
+              }
+            }
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "progressBlock": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gridFields"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "type",
+        "value",
+        "cap"
+      ],
+      "description": "Расход из потолка: одно значение против предела. Берётся там, где важно не само число, а сколько осталось — платёж от суммы договора, срок от общего, выбранный лимит. Долю движок считает из чисел автора; если доля не считается (единицы несопоставимы), это не `progress`, а два отдельных числа.",
+      "properties": {
+        "type": {
+          "const": "progress"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Что именно расходуется — словами автора."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Израсходованное, в авторском написании."
+        },
+        "cap": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Потолок, в авторском написании."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Пояснение под полосой: срок, условие, остаток."
         }
       },
       "unevaluatedProperties": false

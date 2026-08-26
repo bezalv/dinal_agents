@@ -57,6 +57,14 @@ def _slide_text(slide):
             parts.extend(b.get("paras", []))
         elif t == "fields":
             parts.extend(x for it in b.get("items", []) for x in (it.get("label", ""), it.get("text", "")))
+        elif t == "progress":
+            parts.extend([b.get("label", ""), b.get("value", ""), b.get("cap", ""),
+                          b.get("note", "")])
+        elif t == "table":
+            parts.extend(b.get("head") or [])
+            parts.extend(c for row in b.get("rows", []) for c in row.get("cells", []))
+        elif t == "bars":
+            parts.extend(x for it in b.get("items", []) for x in (it.get("label", ""), it.get("value", "")))
         elif t == "kpi_row":
             parts.extend(x for it in b.get("items", []) for x in (it.get("value", ""), it.get("label", "")))
         elif t == "callout":

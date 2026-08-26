@@ -116,6 +116,16 @@ def _with_attr(tag_html, name, value):
     return f'{tag_html[:close]} {name}="{esc(value)}"{tag_html[close:]}'
 
 
+def _table_basis(share, columns):
+    """Ширина колонки для CSS: доля от строки БЕЗ зазоров между колонками.
+
+    `flex-basis` в процентах считается от всей ширины контейнера, а `gap` добавляется
+    сверх неё — строка выходила за поле ровно на сумму зазоров (поймано на смете КП).
+    """
+    gaps = layout.TABLE_COL_GAP * (columns - 1)
+    return f'calc({share * 100:.2f}% - {share * gaps:.1f}px)'
+
+
 def _block_markup(block, photos_dir, missing, zone_w=None):
     kind = block['type']
 
@@ -144,6 +154,56 @@ def _block_markup(block, photos_dir, missing, zone_w=None):
     if kind == 'card':
         paras = ''.join(f'<p>{esc(p)}</p>' for p in block['paras'])
         return f'<div class="{_classes(block)}">{paras}</div>'
+
+    if kind == 'bars':
+        # Доли и акцент спрашиваем у движка: композитор объявляет только подписи и
+        # авторские величины. Ширина полосы — следствие чисел, а не отдельное решение.
+        accent = layout.bars_accent_index(block)
+        rows = []
+        for i, (item, share) in enumerate(layout.bars_shares(block)):
+            fill = 'bar__fill bar__fill--accent' if i == accent else 'bar__fill'
+            rows.append(
+                f'<div class="bar">'
+                f'<div class="bar__label t-{layout.BARS_LABEL_ROLE} c-muted">{esc(item["label"])}</div>'
+                f'<div class="bar__track"><div class="{fill}" style="width:{share * 100:.1f}%"></div></div>'
+                f'<div class="bar__value t-{layout.BARS_VALUE_ROLE} c-strong">{esc(item["value"])}</div>'
+                f'</div>')
+        return f'<div class="{_classes(block)}">{"".join(rows)}</div>'
+
+    if kind == 'progress':
+        share = layout.progress_share(block)
+        label = (f'<div class="prg__label t-{layout.PROGRESS_LABEL_ROLE} c-muted">'
+                 f'{esc(block["label"])}</div>') if block.get('label') else ''
+        note = (f'<div class="prg__note t-{layout.PROGRESS_NOTE_ROLE} c-muted">'
+                f'{esc(block["note"])}</div>') if block.get('note') else ''
+        return (f'<div class="{_classes(block)}">{label}'
+                f'<div class="prg__numbers">'
+                f'<span class="t-{layout.PROGRESS_VALUE_ROLE} c-accent">{esc(block["value"])}</span>'
+                f'<span class="prg__cap t-{layout.PROGRESS_CAP_ROLE} c-muted">из {esc(block["cap"])}</span>'
+                f'</div>'
+                f'<div class="prg__track"><div class="prg__fill" style="width:{share * 100:.1f}%"></div></div>'
+                f'{note}</div>')
+
+    if kind == 'table':
+        shares = layout.table_shares(block)
+        head = ''
+        if block.get('head'):
+            cells = ''.join(
+                f'<div class="tbl__cell t-{layout.TABLE_HEAD_ROLE} c-muted"'
+                f' style="flex-basis:{_table_basis(share, len(shares))}">{esc(title)}</div>'
+                for title, share in zip(block['head'], shares))
+            head = f'<div class="tbl__row tbl__row--head">{cells}</div>'
+        rows = []
+        for row in block.get('rows', []):
+            role = layout.table_row_role(row)
+            tone = 'c-strong' if row.get('total') else 'c-body'
+            cells = ''.join(
+                f'<div class="tbl__cell t-{role} {tone}"'
+                f' style="flex-basis:{_table_basis(share, len(shares))}">{esc(cell)}</div>'
+                for cell, share in zip(row.get('cells', []), shares))
+            mark = ' tbl__row--total' if row.get('total') else ''
+            rows.append(f'<div class="tbl__row{mark}">{cells}</div>')
+        return f'<div class="{_classes(block)}">{head}{"".join(rows)}</div>'
 
     if kind == 'fields':
         items = ''.join(
@@ -308,8 +368,22 @@ def group_blocks(slide):
     return slots, grouped
 
 
+def _is_chapter_edge(slide, index, total):
+    """Обложка, слайд-раздел или финал — границы главы.
+
+    Титул и финал определяются позицией, раздел — навигационным номером в заголовке
+    («01 Дашборды CRM»): тем же разбором, которым его узнаёт форма.
+    """
+    if index == 1 or index == total:
+        return True
+    for block in slide.get('blocks', []):
+        if block.get('type') in ('heading', 'number') and layout.nav_number_of(block.get('text') or ''):
+            return True
+    return False
+
+
 def slide_html(slide, index, total, photos_dir='.', missing=None, continued=False,
-               dom_id=None):
+               dom_id=None, deck_title=None):
     """Один слайд: декор, зоны с блоками, служебный слой.
 
     `dom_id` — идентификатор элемента на странице. По умолчанию он совпадает с позицией
@@ -334,6 +408,19 @@ def slide_html(slide, index, total, photos_dir='.', missing=None, continued=Fals
         for slot in slots)
 
     chrome = f'<div class="chrome-page t-small c-muted">{index:02d} / {total:02d}</div>'
+    # Подпись презентации в подвале (CC-36, приём чужой системы). Клиент возвращается к
+    # файлу через неделю и должен понимать, что перед ним, не листая к обложке. Не ставим
+    # её на слайдах, где название и так стоит крупно: обложка, разделы, финал — их движок
+    # узнаёт по служебному номеру и по тому, что подвал там не нужен.
+    if deck_title and not _is_chapter_edge(slide, index, total):
+        chrome += (f'<div class="chrome-deck t-small c-muted" data-block="deck-title">'
+                   f'{esc(deck_title)}</div>')
+    # Источник данных — подвал, а не абзац (CC-33). Пока он был текстом, модель «экономила»
+    # на нём при длинном материале: на аналитике О.К.Н.А. атрибуция уцелела на 18 слайдах
+    # из 33. Поле спеки рисует движок, и потерять его больше нельзя.
+    if slide.get('source'):
+        chrome += (f'<div class="chrome-source t-small c-muted" data-block="source">'
+                   f'{esc(slide["source"])}</div>')
     if index == 1 or index == total:
         variant = 'white' if bg == 'dark' else 'color'
         chrome += (f'<img class="chrome-logo" src="{asset_uri(f"logo_{variant}.png")}"'
@@ -377,7 +464,8 @@ def deck_html(spec, photos_dir='.', embed_fonts=True, missing=None, as_position=
     slides = spec['slides']
     continued = _spread_flags(slides)
     body = ''.join(slide_html(s, *(as_position or (i, len(slides))), photos_dir, missing,
-                              continued=continued[i - 1], dom_id=f's{i}')
+                              continued=continued[i - 1], dom_id=f's{i}',
+                              deck_title=spec.get('title'))
                    for i, s in enumerate(slides, 1))
     css = stylesheet(embed_fonts=embed_fonts) + chr(10) + LAYOUT_CSS
     return ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
@@ -406,6 +494,58 @@ LAYOUT_CSS = '''
    ритма — после формы и после проверок. */
 
 .b-text p + p, .b-card p + p { margin-top: var(--para-gap); }
+
+/* ---- расход из потолка (CC-30): число, полоса, пояснение.
+   Потолок набран тише израсходованного и стоит рядом с ним, а не подписью к полосе:
+   читатель сравнивает два числа, а полоса лишь показывает отношение между ними. */
+.b-progress { display: flex; flex-direction: column; gap: var(--progress-gap); }
+.prg__numbers { display: flex; align-items: baseline; gap: var(--progress-gap); }
+.prg__track {
+  height: var(--progress-bar-h);
+  background: var(--surface-chalk);
+  border-radius: var(--progress-radius);
+}
+.prg__fill { height: 100%; border-radius: var(--progress-radius); background: var(--decor-accent); }
+
+/* ---- таблица (CC-30): перечень позиций, последняя колонка — величина.
+   Черта между строками волосяная и служебная: она ведёт глаз, а не рисует сетку.
+   Полноценной рамки нет намеренно — на слайде она читается как таблица из документа. */
+.b-table { display: flex; flex-direction: column; }
+.tbl__row {
+  display: flex;
+  gap: var(--table-col-gap);
+  padding: var(--table-row-pad) 0;
+  border-bottom: var(--hairline) solid var(--decor-line);
+}
+.tbl__row--head { padding-top: 0; }
+/* Итог отбивается не только чертой, но и воздухом: ради него таблицу и читают. */
+.tbl__row--total { border-bottom: none; border-top: var(--hairline) solid var(--color-strong); }
+/* Ширина колонки задана числом из движка — по нему же считается высота блока в замере.
+   `min-width: 0` запрещает ячейке РАСТИ от своего содержимого: у flex-элемента минимум
+   по умолчанию равен ширине содержимого, и длинная позиция сметы раздвигала строку за
+   поле слайда. Схлопнуться ячейка при этом не может — ширина у неё явная. */
+.tbl__cell { flex: 0 0 auto; min-width: 0; overflow-wrap: anywhere; }
+/* Колонка величин — столбик цифр, который читают сверху вниз: он выравнен вправо. */
+.tbl__cell:last-child { text-align: right; }
+
+/* ---- полосы (CC-30): подпись — дорожка — величина. Ни одной величины литералом:
+   высота строки, зазоры и колонки приходят переменными из движка, потому что по ним
+   же считается высота блока в замере. */
+.b-bars { display: flex; flex-direction: column; gap: var(--bars-row-gap); }
+.bar { display: flex; align-items: center; gap: var(--bars-gap); min-height: var(--bars-row-h); }
+.bar__label { width: var(--bars-label-w); flex: none; }
+.bar__value { width: var(--bars-value-w); flex: none; text-align: right; }
+.bar__track {
+  flex: 1;
+  height: var(--bars-row-h);
+  background: var(--surface-chalk);
+  border-radius: var(--bars-radius);
+}
+/* Приглушённая полоса обязана читаться КАК ПОЛОСА: её длина — это тоже величина, и
+   если она сливается с пустой дорожкой, слайд показывает одно значение вместо ряда.
+   Отсюда угольный цвет с прозрачностью, а не бледная линия декора. */
+.bar__fill { height: 100%; border-radius: var(--bars-radius); background: var(--color-muted); }
+.bar__fill--accent { background: var(--decor-accent); }
 
 /* ---- списки: тире стоит СВОИМ объектом слева, а не в строке текста */
 .b-list { list-style: none; }
@@ -523,6 +663,17 @@ LAYOUT_CSS = '''
    оказывается под последней строкой содержания. */
 .chrome-logo { position: absolute; left: var(--margin); bottom: var(--margin);
   height: var(--logo-h); width: auto; }
+/* Источник стоит слева в подвале, на одной линии с номером страницы: это выходные
+   данные слайда, а не примечание к тексту. Ширину ограничиваем, чтобы длинная строка
+   не наехала на номер. */
+.chrome-source { position: absolute; left: var(--margin); max-width: 70%;
+  bottom: calc((var(--margin) - var(--type-small-size) * var(--type-small-lh)) / 2); }
+/* Подпись презентации стоит справа, ПЕРЕД номером страницы: вместе они читаются как
+   выходные данные листа. Источник (CC-33) живёт слева — так подвал делится на «чьи
+   данные» и «что за документ», и две подписи не спорят за одно место. */
+.chrome-deck { position: absolute; right: calc(var(--margin) + var(--deck-title-gap));
+  max-width: 45%; text-align: right;
+  bottom: calc((var(--margin) - var(--type-small-size) * var(--type-small-lh)) / 2); }
 .chrome-page { position: absolute; right: var(--margin);
   bottom: calc((var(--margin) - var(--type-small-size) * var(--type-small-lh)) / 2); }
 /* Знак занимает ЛЕВЫЙ нижний угол — 102 px из 1136. Полоса-резерв во всю ширину зоны

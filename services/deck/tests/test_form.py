@@ -196,12 +196,27 @@ def test_text_yields_when_the_heading_is_held_down():
 
 # --------------------------------------------------------------- ритм колоды
 
-def test_dark_background_is_a_rare_resource():
+def test_dark_marks_the_edges_of_chapters():
+    """Тёмный — граница главы, а не счётный лимит (CC-36).
+
+    Прежнее правило («тёмный ровно один, и он финалу») писалось под колоду в восемнадцать
+    слайдов. На двадцати пяти оно давало пробеги по пять белых подряд: начало главы ничем
+    не отличалось от её середины. Теперь тёмное несёт структуру — обложка, разделы, финал.
+    """
     slides = [{"blocks": [{"type": "heading", "text": "Слайд %d" % i}]} for i in range(6)]
+    slides[3]["blocks"] = [{"type": "heading", "text": "02 Отказы"}]      # слайд-раздел
     slides[-1]["blocks"].append({"type": "cta", "text": "Оставить заявку"})
     out = apply_form({"slides": slides})[0]
     dark = [i for i, s in enumerate(out["slides"]) if s.get("bg") == "dark"]
-    assert dark == [len(slides) - 1], dark
+    assert dark == [0, 3, len(slides) - 1], dark
+
+
+def test_chapter_middles_stay_light():
+    """Внутри главы тёмного нет: иначе граница перестаёт читаться как граница."""
+    slides = [{"blocks": [{"type": "heading", "text": "Слайд %d" % i}]} for i in range(6)]
+    out = apply_form({"slides": slides})[0]
+    middles = [s.get("bg") for s in out["slides"][1:-1]]
+    assert "dark" not in middles, middles
 
 
 def test_short_deck_gets_no_dark_slide():

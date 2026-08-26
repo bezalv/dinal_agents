@@ -41,6 +41,8 @@ from pptx.dml.color import RGBColor
 # ЕДИНЫЙ ИСТОЧНИК ГЕОМЕТРИИ (CC-12 Ф1): координаты, замер и ритм живут в layout.py.
 # Рисование, проверки, дек-предупреждения и пре-чек ремонта обязаны читать ОДНО и то же —
 # иначе получаются две расходящиеся модели мира: рисуем по одной, проверяем по другой.
+from . import layout as _layout
+from .brand import rect as _draw_rect
 from .layout import (
     CARD_PAD as _CARD_PAD,
     CTA_PAD_X as _CTA_PAD_X,
@@ -252,6 +254,78 @@ def _render_block(c, block, rect, bg, photos_dir, missing, extra_field_gap=0.0):
             yy += lh + _FIELD_LABEL_GAP
             th = _draw_text(c, item["text"], _FIELD_TEXT_ROLE, x, yy, w, text_color)
             yy += th + _FIELD_ROW_GAP + extra_field_gap
+        return
+
+    if t == "bars":
+        # Полосы: подпись — дорожка — величина. Замеру важны массы и кегли, поэтому
+        # рисуем те же три колонки, что и вёрстка, теми же ширинами из движка.
+        label_w, track_w, value_w = _layout.bars_geometry(w)
+        label_color = resolve_color("muted", bg)
+        value_color = resolve_color("strong", bg)
+        accent = _layout.bars_accent_index(block)
+        yy = y
+        for i, (item, share) in enumerate(_layout.bars_shares(block)):
+            row_h = max(_layout.BARS_ROW_H,
+                        _draw_text(c, item["label"], _layout.BARS_LABEL_ROLE, x, yy,
+                                   label_w, label_color, count_size=False))
+            track_x = x + label_w + _layout.BARS_GAP
+            _draw_rect(c.slide, track_x, yy, track_w, _layout.BARS_ROW_H, fill=CHALK)
+            c.ink(track_x, yy, track_w, _layout.BARS_ROW_H, layer="surface",
+                  weight=contrast_weight(CHALK, BG_FILL[bg]))
+            fill = SALAT if i == accent else TEXT_MUTED_ON_LIGHT
+            if share > 0:
+                _draw_rect(c.slide, track_x, yy, track_w * share, _layout.BARS_ROW_H, fill=fill)
+                c.ink(track_x, yy, track_w * share, _layout.BARS_ROW_H,
+                      weight=contrast_weight(fill, BG_FILL[bg]))
+            _draw_text(c, item["value"], _layout.BARS_VALUE_ROLE,
+                       x + w - value_w, yy, value_w, value_color)
+            yy += row_h + _layout.BARS_ROW_GAP
+        return
+
+    if t == "table":
+        widths = _layout.table_columns(block, w)
+        head_color = resolve_color("muted", bg)
+        body_color = resolve_color("body", bg)
+        strong_color = resolve_color("strong", bg)
+        yy = y
+        if block.get("head"):
+            xx = x
+            for title, cw in zip(block["head"], widths):
+                _draw_text(c, title, _layout.TABLE_HEAD_ROLE, xx, yy, cw, head_color,
+                           count_size=False)
+                xx += cw + _layout.TABLE_COL_GAP
+            yy += _layout.TABLE_ROW_PAD + _layout.TABLE_RULE_H
+        for row in block.get("rows", []):
+            role = _layout.table_row_role(row)
+            color = strong_color if row.get("total") else body_color
+            xx, row_h = x, 0.0
+            for cell, cw in zip(row.get("cells", []), widths):
+                row_h = max(row_h, _draw_text(c, cell, role, xx, yy, cw, color))
+                xx += cw + _layout.TABLE_COL_GAP
+            yy += row_h + 2 * _layout.TABLE_ROW_PAD + _layout.TABLE_RULE_H
+        return
+
+    if t == "progress":
+        yy = y
+        if block.get("label"):
+            yy += _draw_text(c, block["label"], _layout.PROGRESS_LABEL_ROLE, x, yy, w,
+                             resolve_color("muted", bg), count_size=False) + _layout.PROGRESS_GAP
+        numbers = f'{block.get("value", "")} из {block.get("cap", "")}'
+        yy += _draw_text(c, numbers, _layout.PROGRESS_VALUE_ROLE, x, yy, w,
+                         resolve_color("accent", bg)) + _layout.PROGRESS_GAP
+        _draw_rect(c.slide, x, yy, w, _layout.PROGRESS_BAR_H, fill=CHALK)
+        c.ink(x, yy, w, _layout.PROGRESS_BAR_H, layer="surface",
+              weight=contrast_weight(CHALK, BG_FILL[bg]))
+        share = _layout.progress_share(block)
+        if share > 0:
+            _draw_rect(c.slide, x, yy, w * share, _layout.PROGRESS_BAR_H, fill=SALAT)
+            c.ink(x, yy, w * share, _layout.PROGRESS_BAR_H,
+                  weight=contrast_weight(SALAT, BG_FILL[bg]))
+        yy += _layout.PROGRESS_BAR_H
+        if block.get("note"):
+            _draw_text(c, block["note"], _layout.PROGRESS_NOTE_ROLE, x,
+                       yy + _layout.PROGRESS_GAP, w, resolve_color("muted", bg),
+                       count_size=False)
         return
 
     if t == "image":

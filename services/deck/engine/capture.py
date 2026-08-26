@@ -64,19 +64,39 @@ _JS = r"""
 
   const layerOf = (el) => {
     if (el === root) return { layer: 'surface', chrome: null }   // заливка самого слайда
-    const host = el.closest('.decor-glyph, .decor-mark, .decor-plate, .chrome-logo, .chrome-page')
+    const host = el.closest('.decor-glyph, .decor-mark, .decor-plate, .chrome-logo, .chrome-page, .chrome-source, .chrome-deck')
     if (!host) return { layer: 'content', chrome: null }
     if (host.classList.contains('chrome-logo')) return { layer: 'chrome', chrome: 'logo' }
     if (host.classList.contains('chrome-page')) return { layer: 'chrome', chrome: 'page' }
+    // Источник данных — выходные данные слайда, а не его содержание: он живёт в подвале
+    // рядом с номером страницы и проверками полей меряться не должен (CC-33).
+    if (host.classList.contains('chrome-source')) return { layer: 'chrome', chrome: 'source' }
+    // Подпись презентации — тоже выходные данные листа, а не его содержание (CC-36).
+    if (host.classList.contains('chrome-deck')) return { layer: 'chrome', chrome: 'deck' }
     if (host.classList.contains('decor-plate')) return { layer: 'surface', chrome: null }
     return { layer: 'backdrop', chrome: null }
   }
+
+  // Теги, которые рисуют собой, а не заливкой прямоугольника: конвертер их не умеет.
+  const UNSUPPORTED_TAGS = new Set(['SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED'])
 
   const walk = (el) => {
     const style = getComputedStyle(el)
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return
     const rect = rectOf(el)
     if (rect.w <= 0 || rect.h <= 0) return
+
+    // Конвертер выносит в .pptx ровно три вещи: текст, картинку и прямоугольник. Всё
+    // остальное браузер нарисует, снимок не заметит, а .pptx получится без этого — молча
+    // (CC-28: контрольные кольцо и трапеция исчезли из файла без единого слова). Помечаем
+    // такие элементы здесь, у самого источника: дальше сборка на них падает.
+    // tagName у SVG-элементов приходит в нижнем регистре (это XML, а не HTML), поэтому
+    // сравнение регистронезависимое — иначе страж пропускает ровно то, ради чего написан.
+    if (UNSUPPORTED_TAGS.has(el.tagName.toUpperCase())) {
+      nodes.push({ kind: 'unsupported', tag: el.tagName.toLowerCase(), rect,
+                   ...layerOf(el), block: blockOf(el) })
+      return
+    }
 
     if (el.tagName === 'IMG') {
       const parent = el.parentElement

@@ -166,6 +166,166 @@ def steps_geometry(x, w):
     return text_x, text_w, num_w
 
 
+# Полосы (CC-30). Строка: подпись слева, дорожка полосы, величина справа. Величины
+# живут здесь, потому что участвуют в ЗАМЕРЕ: высота блока обязана считаться одинаково
+# для проверок и для вёрстки.
+BARS_ROW_H = 46            # высота дорожки: полоса читается как объект, а не как линия
+BARS_ROW_GAP = 24          # воздух между строками
+BARS_LABEL_W = 260         # колонка подписи слева
+BARS_VALUE_W = 120         # колонка величины справа — она всегда у своей полосы
+BARS_GAP = 24              # зазор между колонками
+BARS_RADIUS = 6
+BARS_LABEL_ROLE = "small"
+BARS_VALUE_ROLE = "body"
+# Больше семи строк не читают, а пересчитывают: это уже таблица.
+BARS_MAX_ROWS = 7
+
+
+def bars_geometry(w):
+    """Ширины трёх колонок строки: подпись, дорожка, величина.
+
+    Узкая зона сжимает подпись и величину пропорционально, но не бесконечно: ниже
+    минимума текст в них перестаёт помещаться в строку, и блок обязан честно не влезть.
+    """
+    label_w = min(BARS_LABEL_W, max(120.0, w * 0.28))
+    value_w = min(BARS_VALUE_W, max(70.0, w * 0.12))
+    track_w = w - label_w - value_w - 2 * BARS_GAP
+    return label_w, track_w, value_w
+
+
+def bars_shares(block):
+    """Доли полос по числам АВТОРА: (item, доля 0..1) для каждой строки.
+
+    Долю считает движок, а не композитор: объявленная доля — это способ нарисовать
+    картинку мимо чисел, и проверить её нечем. Числа берутся из `value` как они
+    написаны, разряды и валюта отбрасываются.
+    """
+    values = [_bars_value(item.get("value", "")) for item in block.get("items", [])]
+    top = max([v for v in values if v is not None], default=None)
+    if not top:
+        return [(item, 0.0) for item in block.get("items", [])]
+    return [(item, (v / top) if v else 0.0)
+            for item, v in zip(block.get("items", []), values)]
+
+
+def _bars_value(text):
+    """Величина строки в её АВТОРСКОМ написании.
+
+    Просто «первое число» не годится: сотрудник пишет «70%=2 810 945 руб», и первым там
+    стоит доля, а величина — то, что после равенства. Поэтому порядок такой:
+
+      1) есть «=» — берём число справа от него («70%=2 810 945 руб» -> 2 810 945);
+      2) иначе — первое число, за которым НЕ стоит процент («−9 доверия» -> 9);
+      3) иначе — первое число вообще («40%» -> 40, ряд из одних процентов законен).
+
+    Разряды пишут и пробелом, и узкой шпацией — снимаем оба.
+    """
+    import re
+    cleaned = re.sub(r"[\s  ]", "", str(text))
+    NUMBER = r"-?\d+(?:[.,]\d+)?"
+
+    # Числа берём ЦЕЛИКОМ: без границы справа «40%» распадается на «4» и остаток,
+    # и доля полосы считается по числу, которого в тексте нет.
+    found = [(m.group(), cleaned[m.end():m.end() + 1])
+             for m in re.finditer(NUMBER + r"(?![\d.,])", cleaned)]
+    right_of_equals = re.search(r"=\s*(" + NUMBER + r")(?![\d.,])", cleaned)
+    candidates = ([right_of_equals.group(1)] if right_of_equals
+                  else [value for value, tail in found if tail != "%"]
+                  or [value for value, _tail in found])
+    if not candidates:
+        return None
+    try:
+        return abs(float(candidates[0].replace(",", ".")))
+    except ValueError:
+        return None
+
+
+def bars_accent_index(block):
+    """Какая строка выделяется акцентом.
+
+    Композитор вправе назвать её сам (`accent`) — это смысловое решение. Не назвал —
+    выделяется наибольшая величина: у слайда одна мысль, и «выделить всё» равносильно
+    «не выделить ничего».
+    """
+    items = block.get("items", [])
+    for i, item in enumerate(items):
+        if item.get("accent"):
+            return i
+    shares = [share for _item, share in bars_shares(block)]
+    return shares.index(max(shares)) if shares and max(shares) > 0 else None
+
+
+# Подпись презентации в подвале (CC-36): сколько места оставить под номер страницы
+# справа от неё. Номер занимает «01 / 25» — пять знаков `small` плюс воздух.
+DECK_TITLE_GAP = 90
+
+# Таблица (CC-30). Величины участвуют в ЗАМЕРЕ, поэтому живут здесь.
+TABLE_ROW_PAD = 14         # воздух над и под строкой: строки читаются, а не слипаются
+TABLE_COL_GAP = 32
+TABLE_RULE_H = 1.0         # волосяная черта между строками
+TABLE_HEAD_ROLE = "eyebrow"
+TABLE_CELL_ROLE = "body"
+TABLE_TOTAL_ROLE = "lead"  # итог набирается крупнее: ради него таблицу и читают
+# Последняя колонка — величина: пятая часть строки. Столбик сумм читают сверху вниз,
+# и одинаковая доля держит его выровненным на любой ширине.
+TABLE_VALUE_SHARE = 0.2
+
+
+def table_shares(block):
+    """ДОЛИ колонок: последняя — под величину, остальные делят остаток поровну.
+
+    Доли, а не пиксели: ширина строки меняется не только зоной, но и выемкой под знак
+    (`fit_logo_notch` двигает блок вправо). Колонки в пикселях этого сдвига не знали, и
+    таблица честно вылезала за поле — поймано на смете КП. Браузер считает от реальной
+    ширины строки, замер — от ширины зоны; расхождение остаётся тем же, что у прочих
+    блоков, а не превращается в переполнение.
+    """
+    count = max((len(row.get("cells", [])) for row in block.get("rows", [])), default=2)
+    if count <= 1:
+        return [1.0]
+    value_share = TABLE_VALUE_SHARE
+    return [(1.0 - value_share) / (count - 1)] * (count - 1) + [value_share]
+
+
+def table_columns(block, w):
+    """Ширины колонок в px для ЗАМЕРА: доли, умноженные на ширину за вычетом зазоров."""
+    shares = table_shares(block)
+    inner = max(0.0, w - TABLE_COL_GAP * (len(shares) - 1))
+    return [inner * share for share in shares]
+
+
+def table_row_role(row):
+    """Ступень строки: итог крупнее обычной позиции."""
+    return TABLE_TOTAL_ROLE if row.get("total") else TABLE_CELL_ROLE
+
+
+# Расход из потолка (CC-30).
+PROGRESS_BAR_H = 28
+PROGRESS_GAP = 16          # воздух между строкой чисел, полосой и пояснением
+PROGRESS_RADIUS = 6
+PROGRESS_LABEL_ROLE = "small"
+# Израсходованное — то, ради чего блок: это цифра-герой слайда, а не ещё один
+# подзаголовок. На одном кегле с заголовком слайд получал две точки входа и честно
+# падал на проверке иерархии.
+PROGRESS_VALUE_ROLE = "display"
+PROGRESS_CAP_ROLE = "lead"     # потолок тише: он рамка, а не событие
+PROGRESS_NOTE_ROLE = "small"
+
+
+def progress_share(block):
+    """Доля израсходованного от потолка (0..1) по числам автора.
+
+    Считает движок: объявленный процент — это способ нарисовать полосу мимо чисел.
+    Больше потолка не бывает — перерасход показывается полной полосой, а разницу
+    читатель видит в самих числах.
+    """
+    value = _bars_value(block.get("value", ""))
+    cap = _bars_value(block.get("cap", ""))
+    if not value or not cap:
+        return 0.0
+    return max(0.0, min(1.0, value / cap))
+
+
 # Ступени кегля KPI-ряда от крупной к мелкой. Ряд обязан поместиться целиком: цифра,
 # у которой «млн ₽» уехало на вторую строку, — не цифра, а мусор.
 KPI_ROLES = ("kpi", "kpi-sm", "kpi-xs")
@@ -344,6 +504,36 @@ def measure_block(block, w):
             nh = measure(item["num"], "h1", num_w)
             total += max(th, nh, 56) + STEP_ROW_GAP
         return total
+    if t == "bars":
+        label_w, _track_w, value_w = bars_geometry(w)
+        total = 0.0
+        for item in block["items"]:
+            label_h = measure(item["label"], BARS_LABEL_ROLE, label_w)
+            value_h = measure(item["value"], BARS_VALUE_ROLE, value_w)
+            total += max(BARS_ROW_H, label_h, value_h) + BARS_ROW_GAP
+        return total - BARS_ROW_GAP if block["items"] else 0.0
+    if t == "table":
+        widths = table_columns(block, w)
+        total = 0.0
+        if block.get("head"):
+            total += max(measure(h, TABLE_HEAD_ROLE, cw)
+                         for h, cw in zip(block["head"], widths)) + TABLE_ROW_PAD + TABLE_RULE_H
+        for row in block.get("rows", []):
+            role = table_row_role(row)
+            cells = row.get("cells", [])
+            total += max([measure(c, role, cw) for c, cw in zip(cells, widths)] or [0.0])
+            total += 2 * TABLE_ROW_PAD + TABLE_RULE_H
+        return total
+    if t == "progress":
+        total = 0.0
+        if block.get("label"):
+            total += measure(block["label"], PROGRESS_LABEL_ROLE, w) + PROGRESS_GAP
+        numbers = f'{block.get("value", "")} / {block.get("cap", "")}'
+        total += measure(numbers, PROGRESS_VALUE_ROLE, w) + PROGRESS_GAP
+        total += PROGRESS_BAR_H
+        if block.get("note"):
+            total += PROGRESS_GAP + measure(block["note"], PROGRESS_NOTE_ROLE, w)
+        return total
     if t == "fields":
         total = 0.0
         for item in block["items"]:
@@ -470,7 +660,13 @@ ARCHETYPES = {
     # и якорь `bottom` выдавливал бы его за верх слота.
     "backdrop-number": {
         "slots": [("glyph", (726, -27, 634, 546), "backdrop"),
-                  ("main", (MARGIN, 200, 736, 380), "content")],
+                  ("main", (MARGIN, 200, 640, 380), "content"),
+                  # ПЕРЕЧЕНЬ ТЕМ ГЛАВЫ (CC-36): у раздела появляется правая колонка, в
+                  # которой видно, что внутри. Приём подсмотрен в чужой системе, где
+                  # раздел несёт номер, мысль и список тем — зритель понимает структуру
+                  # главы сразу, а не через три слайда. Колонка лежит ПОВЕРХ бледного
+                  # глифа: он подложка и читать текст на нём не мешает.
+                  ("agenda", (760, 200, 448, 380), "content")],
         "anchor": "bottom",
     },
     # ДОСКА: заголовок узкой полосой сверху, широкий скриншот во всю ширину под ним.
@@ -485,7 +681,8 @@ ARCHETYPES = {
     },
     # цифра-герой во весь слайд + подпись
     "full-number": {
-        "slots": [("main", (MARGIN, 200, _W - 2 * MARGIN, 320), "content")],
+        "slots": [("main", (MARGIN, 200, 700, 320), "content"),
+                  ("agenda", (820, 200, 388, 320), "content")],
         "anchor": "center",
     },
 }
@@ -502,7 +699,7 @@ ARCHETYPE_SLOTS = {
 # Разрешённая пара обязана быть РАЗНОСЛОЙНОЙ: content x content — всегда дефект.
 ALLOWED_OVERLAP = {
     "panel": {("plate", "main"), ("plate", "aside")},
-    "backdrop-number": {("glyph", "main")},
+    "backdrop-number": {("glyph", "main"), ("glyph", "agenda")},
 }
 
 # Деградация архетипа при переполнении (ремонт, Фаза 4). Дно — всегда `flow`:
@@ -567,6 +764,27 @@ def _mirror(rect_by_slot):
     return {slot: (_W - (x + w), y, w, h) for slot, (x, y, w, h) in rect_by_slot.items()}
 
 
+# Насколько шире становится основная колонка раздела, когда перечня тем нет.
+# Правая колонка (CC-36) существует ради перечня; без него сужать раздел незачем —
+# крупная цифра в узкой колонке переносится и стек вылезает за слот.
+_AGENDA_ARCHETYPES = {"backdrop-number": 736, "full-number": SLIDE_W - 2 * MARGIN}
+
+
+def _widen_without_agenda(archetype, rect_by_slot, slide):
+    """Раздел без перечня тем отдаёт правую колонку основной — как было до CC-36."""
+    full = _AGENDA_ARCHETYPES.get(archetype)
+    if full is None:
+        return rect_by_slot
+    has_agenda = any(b.get("slot") == "agenda" for b in slide.get("blocks", []))
+    if has_agenda:
+        return rect_by_slot
+    out = dict(rect_by_slot)
+    x, y, _w, h = out["main"]
+    out["main"] = (x, y, full, h)
+    out.pop("agenda", None)
+    return out
+
+
 def resolve_zones(slide):
     """Зоны слайда: имя архетипа -> прямоугольники слотов. Геометрию разворачивает
     ДВИЖОК из закрытого реестра — композитор координат не касается."""
@@ -575,6 +793,7 @@ def resolve_zones(slide):
     params = slide.get("params") or {}
 
     rect_by_slot = {slot: rect for slot, rect, _layer in cfg["slots"]}
+    rect_by_slot = _widen_without_agenda(archetype, rect_by_slot, slide)
     rect_by_slot = _apply_ratio(archetype, rect_by_slot, params)
     rect_by_slot = _fit_plate(archetype, rect_by_slot)
     if params.get("side") == "left" and archetype in ("split", "panel"):
@@ -583,6 +802,8 @@ def resolve_zones(slide):
     anchor = cfg["anchor"] or slide.get("anchor", "top")
     zones = {}
     for slot, _rect, layer in cfg["slots"]:
+        if slot not in rect_by_slot:
+            continue                      # раздел без перечня: правой колонки нет вовсе
         x, y, w, h = rect_by_slot[slot]
         # Якорь слайда управляет только контентными слотами; декор живёт по своим правилам.
         zones[slot] = Zone(slot, x, y, w, h, layer,

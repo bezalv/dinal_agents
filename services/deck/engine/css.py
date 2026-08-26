@@ -142,6 +142,26 @@ def tokens():
         '--gap-kpi-row': _px(layout.STEP_ROW_GAP),
         '--kpi-min-col': _px(layout.KPI_MIN_COL),
         '--hairline': _px(layout.HAIRLINE_H),
+
+        # подпись презентации в подвале (CC-36): зазор до номера страницы
+        '--deck-title-gap': _px(layout.DECK_TITLE_GAP),
+
+        # расход из потолка (CC-30)
+        '--progress-bar-h': _px(layout.PROGRESS_BAR_H),
+        '--progress-gap': _px(layout.PROGRESS_GAP),
+        '--progress-radius': _px(layout.PROGRESS_RADIUS),
+
+        # таблица (CC-30)
+        '--table-row-pad': _px(layout.TABLE_ROW_PAD),
+        '--table-col-gap': _px(layout.TABLE_COL_GAP),
+
+        # полосы (CC-30): те же величины, по которым считается высота блока в замере
+        '--bars-row-h': _px(layout.BARS_ROW_H),
+        '--bars-row-gap': _px(layout.BARS_ROW_GAP),
+        '--bars-label-w': _px(layout.BARS_LABEL_W),
+        '--bars-value-w': _px(layout.BARS_VALUE_W),
+        '--bars-gap': _px(layout.BARS_GAP),
+        '--bars-radius': _px(layout.BARS_RADIUS),
         '--cta-pad-x': _px(layout.CTA_PAD_X),
         '--cta-pad-y': _px(layout.CTA_PAD_Y),
         '--field-label-gap': _px(layout.FIELD_LABEL_GAP),

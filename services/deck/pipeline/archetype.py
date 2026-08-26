@@ -91,6 +91,8 @@ class Shape:
         self.media = [b for b in blocks if b.get("type") in _MEDIA_TYPES]
         self.numbers = [b for b in blocks if b.get("type") == "number"]
         self.has_kpi = "kpi_row" in self.types
+        # Блок, объявивший слот перечня, — сигнал формы: это слайд-раздел с оглавлением.
+        self.has_agenda = any(b.get("slot") == "agenda" for b in slide.get("blocks", []))
         self.has_cta = "cta" in self.types
         self.has_fields = "fields" in self.types
         self.has_steps = "steps" in self.types
@@ -150,6 +152,12 @@ class Shape:
 # формы к самой общей; первое совпавшее выигрывает.
 
 def candidates_for(shape):
+    if shape.has_agenda:
+        # Перечень тем главы (CC-36) требует раскладки с правой колонкой: в потоке он
+        # превращается в обычный список под лидом, и раздел перестаёт быть разделом.
+        return (["backdrop-number", "full-number"],
+                "на разделе объявлен перечень тем главы: ему нужна правая колонка")
+
     if shape.has_cta:
         # Финал с кнопкой: плашка тяжёлая, и в узкой зоне героя она упирается в логотип.
         return ["flow"], "есть кнопка-призыв: финалу нужна полная высота под плашку"
@@ -262,7 +270,11 @@ def _assign_slots(slide, archetype, shape):
                 next(((t,) for t in types_present if t in ("steps", "list", "card")), None)
 
     for block in slide["blocks"]:
-        block.pop("slot", None)
+        # Перечень тем главы (CC-36) — единственный слот, который объявляет КОМПОЗИТОР:
+        # это смысловое решение («вот что внутри главы»), а не раскладка. Остальные слоты
+        # раздаёт архетип, поэтому чужие значения снимаются.
+        if block.get("slot") != "agenda":
+            block.pop("slot", None)
         t = block.get("type")
 
         # СЕТКА ЛОКАЛЬНА К ЗОНЕ. `span: 6`, выставленный композитором для рабочей области
