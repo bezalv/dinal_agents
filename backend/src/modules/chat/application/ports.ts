@@ -64,6 +64,8 @@ export type DeckEvent =
       slides: number
       usage: LlmUsage
       missingPhotos: string[]
+      /** Слайды, отданные упрощённо: движок не подобрал раскладку, текст сохранён. */
+      simplifiedSlides: number[]
     }
 
 // CC-06: результат /plan — спека с раскладкой скринов + предпросмотр, БЕЗ рендера.

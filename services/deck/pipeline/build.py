@@ -74,6 +74,8 @@ def compose_spec(cleaned, photo_names, mode, usage, debug_dir=None, shot_analyse
     spec = compose(cleaned, photos=photo_names, mode=mode, usage_out=usage, outline=outline,
                    shot_analyses=shot_analyses)
     _dump(debug_dir, "base_spec.json", spec)  # сохранить ДО валидации — не потерять при падении
+    # Происхождение картинки знает только тот, у кого на руках разборы зрения (CC-33).
+    spec = mark_chart_origin(spec, shot_analyses)
     spec = prepare_spec(spec, photos_dir, debug_dir)
     validate_spec(spec)  # схема всей колоды — один раз
     return spec
@@ -94,6 +96,64 @@ def drop_engine_marks(spec):
             for mark in ENGINE_MARKS:
                 block.pop(mark, None)
     return out
+
+
+def mark_chart_origin(spec, analyses):
+    """Пометить картинки, которые являются ИСТОЧНИКОМ чисел слайда (CC-33).
+
+    Правило CC-25 («рядом есть число -> скриншот доказывает его и подаётся скромно»)
+    писалось про снимки интерфейса: там число в тексте и скрин — независимые свидетельства,
+    и мелкая улика рядом с крупной цифрой честна. С диаграммой всё наоборот: числа слайда
+    СПИСАНЫ с неё, и подавать её мелко значит прятать единственный источник — ровно это
+    случилось на аналитике О.К.Н.А. (CC-32), где `kpi_row` из графика делал сам график
+    уликой.
+
+    Признак строится из двух фактов, а не из догадки: зрение разобрало картинку как
+    диаграмму И её числа встречаются в тексте слайда.
+    """
+    from .placement import _slide_text
+
+    out = json.loads(json.dumps(spec))
+    for slide in out.get("slides", []):
+        numbers = _numbers_of(_slide_text(slide))
+        for block in slide.get("blocks", []):
+            if block.get("type") != "shot":
+                continue
+            analysis = (analyses or {}).get(block.get("source")) or {}
+            if analysis.get("kind") != "chart":
+                continue
+            shown = set()
+            for value in analysis.get("numbers", []):
+                shown |= _numbers_of(value)
+            block["origin"] = "chart" if len(shown & numbers) >= _ORIGIN_MATCHES else "screen"
+    return out
+
+
+# Сколько чисел должно совпасть, чтобы связь «эти цифры взяты отсюда» считалась
+# доказанной. Одного мало: год «2024» встречается на половине слайдов любого отчёта.
+_ORIGIN_MATCHES = 2
+
+
+def _numbers_of(text):
+    """Числа текста в сравнимом виде: «57,6» и «57.6» — одно и то же число.
+
+    Разряды ищем ШАБЛОНОМ, а не чисткой пробелов: пробел внутри «1 132 269» и пробел
+    между «2024 57,6» — один и тот же символ, и глобальная чистка склеивает соседние
+    числа в одно несуществующее.
+
+    Короткие числа берём тоже (в аналитике величины именно такие: «32», «−6»), а от
+    случайного совпадения защищаемся порогом на КОЛИЧЕСТВО совпавших.
+    """
+    import re
+    # Группа разрядов засчитывается, только если за ней НЕ идёт цифра: иначе
+    # «32 2024» читается как разрядное «32 202» с хвостом, и число выдумывается.
+    grouped = r"\d{1,3}(?:[\s\u00a0\u202f]\d{3})+(?!\d)"
+    plain = r"\d+(?:[.,]\d+)?"
+    found = set()
+    for match in re.finditer(grouped + "|" + plain, str(text or "")):
+        value = re.sub(r"[\s\u00a0\u202f]", "", match.group())
+        found.add(value.replace(",", "."))
+    return found
 
 
 def prepare_spec(spec, photos_dir=None, debug_dir=None):
@@ -137,6 +197,56 @@ def prepare_spec(spec, photos_dir=None, debug_dir=None):
     return spec
 
 
+# Блоки, которые переживают упрощение: слова автора и его же служебные метки. Всё
+# остальное (медиа, ряды данных, карточки) требует раскладки — а именно она и не далась.
+_PLAIN_KEEP = ("eyebrow", "heading", "text", "list")
+
+
+def plain_slide(slide):
+    """Слайд без раскладки: те же слова автора простым потоком (CC-33).
+
+    Последняя ступень, а не запасной вариант «на всякий случай»: сюда попадает только
+    то, что не взяли ни перебор раскладок, ни ремонт, ни две пересборки модели. Задача
+    здесь одна — не потерять текст сотрудника и не выдать брак молча.
+
+    Блоки, требующие раскладки, разворачиваются в текст: таблица — строками «ячейка —
+    ячейка», полосы и расход — «подпись — величина». Слова автора остаются на слайде,
+    и сверка дословности продолжает их видеть.
+    """
+    kept = []
+    for block in slide.get("blocks", []):
+        kind = block.get("type")
+        if kind in _PLAIN_KEEP:
+            kept.append({k: v for k, v in block.items() if k not in ("slot", "col", "span")})
+        elif kind == "table":
+            rows = [" — ".join(row.get("cells", [])) for row in block.get("rows", [])]
+            if block.get("head"):
+                rows.insert(0, " — ".join(block["head"]))
+            kept.append({"type": "text", "content": rows})
+        elif kind in ("bars", "kpi_row", "fields"):
+            pairs = [f'{it.get("label", "")} — {it.get("value") or it.get("text", "")}'
+                     for it in block.get("items", [])]
+            kept.append({"type": "text", "content": pairs})
+        elif kind == "progress":
+            line = f'{block.get("label", "")} — {block.get("value", "")} из {block.get("cap", "")}'
+            kept.append({"type": "text", "content": [line] + ([block["note"]] if block.get("note") else [])})
+        elif kind == "steps":
+            kept.append({"type": "text",
+                         "content": [it.get("text", "") for it in block.get("items", [])]})
+        elif kind == "card":
+            kept.append({"type": "text", "content": list(block.get("paras", []))})
+        elif kind == "callout":
+            kept.append({"type": "text",
+                         "content": [x for x in (block.get("value"), block.get("caption")) if x]})
+    plain = {"bg": slide.get("bg", "light"), "layout": "flow", "blocks": kept}
+    # Источник переживает упрощение: атрибуция чужих данных не зависит от того, удалось
+    # ли движку разложить слайд (CC-33). Первый же живой прогон показал, что без этой
+    # строки подвал пропадал ровно там, где слайд и так пострадал.
+    if slide.get("source"):
+        plain["source"] = slide["source"]
+    return plain
+
+
 def finish_deck(spec, mode, out_pptx, photos_dir, usage,
                 per_slide_attempts=PER_SLIDE_ATTEMPTS, debug_dir=None):
     """Спека -> сборка в браузере -> пересборка непоместившихся слайдов -> .pptx.
@@ -163,6 +273,7 @@ def finish_deck(spec, mode, out_pptx, photos_dir, usage,
     # число нельзя: тогда платные пересборки прячутся за общим успехом.
     stats = {"slides_clean": 0, "slides_repaired": 0, "slides_recomposed": 0,
              "repair_calls": 0, "recompose_calls": 0, "rounds": 0}
+    simplified = []          # слайды, отданные упрощённо: номер и претензия движка
 
     report = None
     for attempt in range(per_slide_attempts + 1):
@@ -179,12 +290,20 @@ def finish_deck(spec, mode, out_pptx, photos_dir, usage,
         if not issues:
             break
         if attempt == per_slide_attempts:
-            first = min(issues)
-            raise DeckBuildError(
-                f"слайд {first}/{len(slides)}: ни перебор раскладок, ни {attempt} "
-                f"пересборок не разложили слайд в дизайн-код. "
-                + "; ".join(issues[first])
-            )
+            # ПОСЛЕДНЕЕ СЛОВО — не отказ, а упрощение (CC-33). Раньше один неразложенный
+            # слайд ронял всю колоду: на живых прогонах аналитики так сгорала работа за
+            # 25 и 63 рубля, уже оплаченная. Теперь слайд, который не взяли ни перебор,
+            # ни ремонт, ни модель, собирается по-простому: те же слова автора потоком,
+            # без раскладки, которую движок не осилил. Брак при этом НЕ выдаётся молча —
+            # он назван в отчёте сборки и доезжает до сотрудника отдельной строкой.
+            for number in sorted(issues, reverse=True):
+                slides[number - 1] = plain_slide(slides[number - 1])
+                simplified.append({"slide": number, "why": "; ".join(issues[number])})
+            prepared = prepare_spec({"slides": slides}, photos_dir, debug_dir)
+            slides = list(prepared["slides"])
+            report = render_deck(prepared, out_pptx, photos_dir=photos_dir, prepare=False)
+            slides = list(report["spec"]["slides"])
+            break
         # Правим с конца: вклейка может дать два слайда вместо одного, и номера ниже по
         # колоде сдвинутся — идя сверху вниз, мы бы правили уже не те позиции.
         for number in sorted(issues, reverse=True):
@@ -219,10 +338,19 @@ def finish_deck(spec, mode, out_pptx, photos_dir, usage,
     _dump(debug_dir, "final_spec.json", {"slides": slides})
     _dump(debug_dir, "build_stats.json", stats)
 
+    stats["slides_simplified"] = len(simplified)
+    warnings = deck_warnings({"slides": slides})
+    for item in simplified:
+        warnings.append(
+            f"Слайд {item['slide']} собран упрощённо — текст на месте, раскладку движок "
+            f"не подобрал ({item['why']})."
+        )
+
     return {
         "slides": total,
         "missing_photos": report.get("missing_photos", []),
-        "warnings": deck_warnings({"slides": slides}),
+        "simplified": simplified,
+        "warnings": warnings,
         "advice": report.get("advice", {}),
         "build_stats": stats,
     }

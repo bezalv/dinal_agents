@@ -244,11 +244,16 @@ _OVERLOADED_LIST = {"bg": "light", "anchor": "top", "blocks": [
 ]}
 
 
-def test_build_deck_fails_with_slide_id_after_attempts(monkeypatch, tmp_path):
-    # CC-12 Ф5: перегруз ТРЕМЯ ЗАГОЛОВКАМИ теперь чинится понижением подчинённых ролей
-    # (доминанта остаётся крупной) — поэтому «неразложимым» здесь служит сплошной абзац:
-    # ролей для понижения у него нет, делить нечего, ужимать нечего. Сборка обязана
-    # упасть честно и назвать слайд, а не молча отдать сломанную колоду.
+def test_build_deck_names_the_slide_it_could_not_lay_out(monkeypatch, tmp_path):
+    """Неразложимый слайд НАЗЫВАЕТСЯ, но колоду с собой не уносит (CC-33).
+
+    До этого сборка падала целиком: на живых прогонах аналитики так сгорала оплаченная
+    работа за 25 и 63 рубля. Требование осталось прежним — брак не выдаётся молча, —
+    но исполняется иначе: слайд собирается простым потоком и помечается в отчёте.
+
+    «Неразложимым» служит сплошной абзац: ролей для понижения у него нет, делить нечего,
+    ужимать нечего.
+    """
     unfixable = {"bg": "light", "anchor": "top", "blocks": [
         {"type": "heading", "role": "h2", "text": "Заголовок", "gap": 24},
         {"type": "text", "role": "lead", "content": "Сплошной абзац без единой точки "
@@ -259,8 +264,13 @@ def test_build_deck_fails_with_slide_id_after_attempts(monkeypatch, tmp_path):
     monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
     monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
     monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [dict(unfixable)])
-    with pytest.raises(build_mod.DeckBuildError, match="слайд 2"):
-        build_mod.build_deck("текст", [], "live", tmp_path / "d.pptx", str(tmp_path), {})
+
+    out = tmp_path / "d.pptx"
+    result = build_mod.build_deck("текст", [], "live", out, str(tmp_path), {})
+
+    assert out.is_file(), "колода обязана быть отдана"
+    assert [item["slide"] for item in result["simplified"]] == [2], result["simplified"]
+    assert any("Слайд 2 собран упрощённо" in w for w in result["warnings"]), result["warnings"]
 
 
 def test_build_deck_repairs_when_recompose_exhausted(monkeypatch, tmp_path):
@@ -459,3 +469,68 @@ def test_recomposed_slide_goes_through_form_like_every_other(monkeypatch, tmp_pa
     result = build_mod.build_deck("текст", [], "live", out, str(tmp_path), {})
     assert out.is_file(), "колода обязана собраться, а не упасть на слайде без ступеней"
     assert result["build_stats"]["slides_recomposed"] == 1
+
+
+# ------------------------------------- CC-33: колода отдаётся даже с неразложимым слайдом
+
+_IMPOSSIBLE = {"bg": "light", "blocks": [
+    {"type": "heading", "role": "h2", "text": "Слайд, который не разложить"},
+    {"type": "text", "role": "body",
+     "content": "Стена текста без единой точки разрыва, которую нельзя ни поделить, "
+                "ни ужать, ни разложить никакой раскладкой. " * 30},
+]}
+
+
+def test_deck_is_delivered_with_a_simplified_slide_instead_of_failing(monkeypatch, tmp_path):
+    """Один неразложенный слайд больше не уносит с собой всю оплаченную работу.
+
+    Живые прогоны аналитики (CC-32): сборка падала на слайде 24/43 и 3/8, и вместе с ней
+    сгорали 63 и 25 рублей уже сделанной работы. Теперь колода отдаётся целиком: слайд,
+    который не взяли ни перебор, ни ремонт, ни пересборка, собирается простым потоком —
+    и об этом сказано вслух, а не замолчано.
+    """
+    from pipeline import build as build_mod
+
+    deck = {"slides": [_valid_slide("Раз"), dict(_IMPOSSIBLE), _valid_slide("Три")]}
+    monkeypatch.setattr(build_mod, "compose", lambda *a, **k: deck)
+    monkeypatch.setattr(build_mod, "plan_outline", lambda *a, **k: None)
+    monkeypatch.setattr(build_mod, "repair_slide",
+                        lambda *a, **k: (_ for _ in ()).throw(build_mod.RepairFailed("не мой случай")))
+    # Модель тоже не справляется: возвращает тот же неподъёмный слайд.
+    monkeypatch.setattr(build_mod, "recompose_slide", lambda *a, **k: [dict(_IMPOSSIBLE)])
+
+    out = tmp_path / "deck.pptx"
+    result = build_mod.build_deck("текст", [], "live", out, str(tmp_path), {})
+
+    assert out.is_file(), "колода обязана быть отдана"
+    assert result["simplified"], "упрощённый слайд должен быть назван"
+    assert any("собран упрощённо" in w for w in result["warnings"]), result["warnings"]
+    # Слова автора при упрощении не теряются.
+    from pipeline.verbatim import collect_author_text
+    assert "Стена текста" in collect_author_text({"slides": [_IMPOSSIBLE]})
+
+
+def test_simplified_slide_keeps_the_authors_words_from_data_blocks():
+    """Упрощение разворачивает блоки данных в текст, а не выбрасывает их.
+
+    Таблица, полосы и расход требуют раскладки — именно её движок и не осилил. Но слова
+    и величины автора обязаны остаться на слайде: их сверяет дословность.
+    """
+    from pipeline.build import plain_slide
+    from pipeline.verbatim import collect_author_text
+
+    rich = {"bg": "chalk", "layout": "split", "blocks": [
+        {"type": "heading", "role": "h2", "text": "Смета"},
+        {"type": "table", "head": ["Наименование", "Стоимость"],
+         "rows": [{"cells": ["Витражи и двери", "4 015 635"]}]},
+        {"type": "progress", "label": "Оплата материалов", "value": "2 810 945", "cap": "4 015 635"},
+        {"type": "shot", "source": "нет.png"},
+    ]}
+    plain = plain_slide({**rich, "source": "Источник: О.К.Н.А. Маркетинг, 2024"})
+    assert plain["layout"] == "flow"
+    # Атрибуция не зависит от того, удалось ли разложить слайд.
+    assert plain["source"] == "Источник: О.К.Н.А. Маркетинг, 2024"
+    text = collect_author_text({"slides": [plain]})
+    for probe in ("Витражи", "4 015 635", "Оплата материалов", "2 810 945"):
+        assert probe in text, probe
+    assert all(b["type"] != "shot" for b in plain["blocks"]), "медиа требует раскладки"

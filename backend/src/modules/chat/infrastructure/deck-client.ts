@@ -94,6 +94,9 @@ function* parseLine(line: string): Generator<DeckEvent> {
       slides: Number(parsed.slides),
       usage: parseUsage(parsed.usage),
       missingPhotos: Array.isArray(parsed.missing_photos) ? parsed.missing_photos.map(String) : [],
+      simplifiedSlides: Array.isArray(parsed.simplified)
+        ? parsed.simplified.map((item: { slide?: number }) => Number(item?.slide)).filter(Boolean)
+        : [],
     }
   }
 }

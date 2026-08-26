@@ -160,6 +160,9 @@ async def generate(req: Request):
                     "slides": result["slides"],
                     "usage": usage,
                     "missing_photos": result["missing_photos"],
+                    # Слайды, отданные упрощённо (CC-33): колода приходит целиком, а
+                    # то, что движок не разложил, названо вслух.
+                    "simplified": result.get("simplified", []),
                     # Мягкие дек-уровневые сигналы методологии (CC-07): для отчёта/лога, не ошибка.
                     "warnings": result.get("warnings", []),
                 }
@@ -295,6 +298,7 @@ async def render_confirmed(req: Request):
                 "slides": result["slides"],
                 "usage": usage,
                 "missing_photos": result["missing_photos"],
+                "simplified": result.get("simplified", []),
                 "warnings": result.get("warnings", []),
             }, ensure_ascii=False) + "\n"
         except Exception as exc:  # noqa: BLE001

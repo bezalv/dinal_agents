@@ -28,6 +28,8 @@ type FakeDeckOptions = {
   missingPhotos?: string[]
   /** Имена скринов, которые фейковый план оставит неразмещёнными (CC-06). */
   unplacedNames?: string[]
+  /** Слайды, которые фейк объявляет собранными упрощённо (CC-33). */
+  simplifiedSlides?: number[]
 }
 
 /** Deterministic deck client for tests/E2E — never calls the real deck-service. */
@@ -47,6 +49,7 @@ export function createFakeDeckClient(options: FakeDeckOptions = {}): DeckClient 
         slides: input.photos.length + 3,
         usage: { promptTokens: 40, completionTokens: 120, costRub: 0.31 },
         missingPhotos: options.missingPhotos ?? [],
+        simplifiedSlides: options.simplifiedSlides ?? [],
       }
     },
 
@@ -102,6 +105,7 @@ export function createFakeDeckClient(options: FakeDeckOptions = {}): DeckClient 
         slides: input.photos.length + 3,
         usage: { promptTokens: 10, completionTokens: 20, costRub: 0.05 },
         missingPhotos: options.missingPhotos ?? [],
+        simplifiedSlides: options.simplifiedSlides ?? [],
       }
     },
 

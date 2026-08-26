@@ -500,6 +500,17 @@ export class ChatService {
     if (done.byteSize > this.dependencies.artifactMaxBytes) {
       throw new Error('Готовая презентация превышает допустимый размер.')
     }
+    if (done.simplifiedSlides.length > 0) {
+      // Колода отдаётся целиком, но брак не выдаётся молча: сотрудник должен знать,
+      // какой слайд движок не разложил, чтобы поправить его руками за минуту (CC-33).
+      const list = done.simplifiedSlides.join(', ')
+      const many = done.simplifiedSlides.length > 1
+      registry.publish(assistantMessageId, {
+        type: 'notice',
+        message: `${many ? 'Слайды' : 'Слайд'} ${list} ${many ? 'собраны' : 'собран'} упрощённо — `
+          + 'текст на месте, но раскладку подобрать не удалось.',
+      })
+    }
     if (done.missingPhotos.length > 0) {
       registry.publish(assistantMessageId, {
         type: 'notice',

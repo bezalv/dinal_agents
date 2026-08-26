@@ -327,6 +327,7 @@ maybeDescribe('chat API integration', () => {
           slides: 3,
           usage: { promptTokens: 1, completionTokens: 1, costRub: 0.1 },
           missingPhotos: [],
+          simplifiedSlides: [],
         }
       },
       // Эти тесты гоняют job без фото — двухфазный путь (CC-06) здесь не используется.
@@ -448,6 +449,7 @@ maybeDescribe('chat API integration', () => {
           slides: 3,
           usage: { promptTokens: 1, completionTokens: 1, costRub: 0.2 },
           missingPhotos: [],
+          simplifiedSlides: [],
         }
       },
       async *plan() {
